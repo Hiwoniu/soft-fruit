@@ -1,0 +1,84 @@
+{
+  "device": "iPhone 16 Pro (iOS 26.5)",
+  "placement": "phone-flat-face-up",
+  "placementNote": "手机平放在桌上、镜头朝上，手悬在手机上方；画面背景是天花板，有一块灯光反光。方向一律按视频画面里的方向（不翻转）",
+  "camera": "全部视频不确定是前置还是后置拍的（元数据里没有镜头信息）。真机用前置，视角和清晰度可能和这几段略有差别，阈值不要调得太死",
+  "hdr": "原片是杜比视界 HDR（HEVC），转换时要转成 SDR bt709",
+  "metadataStripped": true,
+  "countsBy": "审阅方逐帧数出（5～6fps 缩略图）。approx 允许 ±1；pinchCountRange 是区间",
+  "videos": {
+    "V01": {
+      "file": "V01_empty.mov",
+      "hands": 0,
+      "pinchCount": 0,
+      "grabCount": 0,
+      "notes": "横屏（其余都是竖屏）。前 1 秒画面左下角有一小块深色物体，不是手"
+    },
+    "V02": {
+      "file": "V02_open_hand.mov",
+      "hands": 1,
+      "pinchCount": 0,
+      "grabCount": 0,
+      "enterCount": 4,
+      "notes": "张开的手进出画面 4 次（指南写 3 次，实际 4 次），全程不捏不握"
+    },
+    "V03": {
+      "file": "V03_pinch_right.mov",
+      "hands": 1,
+      "hand": "Right",
+      "notes": "右手快速两指捏，人工逐帧数约 10～12 次，数不准，所以只给区间 [8,14]。不重录",
+      "gesture": "pinch",
+      "pinchCountRange": [
+        8,
+        14
+      ]
+    },
+    "V04": {
+      "file": "V04_grab_drag.mov",
+      "hands": 1,
+      "hand": "Right",
+      "gesture": "grab",
+      "notes": "握拳拖动（不是两指捏）。拳头在画面里上下左右移动，中途两次部分出画。不提供方向序列，验收改为轨迹一致性"
+    },
+    "V05": {
+      "file": "V05_grip.mov",
+      "hands": 1,
+      "hand": "Right",
+      "gesture": "grab",
+      "gripCount": 9,
+      "approx": true,
+      "notes": "张开↔握拳，约 9 次（指南写 3 次，实际做得更多）"
+    },
+    "V06": {
+      "file": "V06_two_hands.mov",
+      "hands": 2,
+      "gesture": "grab",
+      "notes": "两只手握拳/张开、拉开又合拢，多次部分出画。不提供拉扯次数"
+    },
+    "V07": {
+      "file": "V07_flick.mov",
+      "hands": 1,
+      "hand": "Right",
+      "gesture": "grab",
+      "flickCount": 3,
+      "approx": true,
+      "notes": "握拳后猛地张开甩手，方向不固定（多数朝画面下方甩出画）。方向验收改为与关键点轨迹一致"
+    },
+    "V08": {
+      "file": "V08_hard.mov",
+      "hands": 2,
+      "notes": "双手交叉、捏、握拳混合；难例，不设计数"
+    },
+    "V09": {
+      "file": "V09_pinch_left.mov",
+      "hands": 1,
+      "hand": "Left",
+      "notes": "左手快速两指捏，人工逐帧数约 10～12 次，数不准，所以只给区间 [8,14]。不重录",
+      "gesture": "pinch",
+      "pinchCountRange": [
+        8,
+        14
+      ]
+    }
+  }
+}
