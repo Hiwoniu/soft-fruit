@@ -1,0 +1,257 @@
+// 阶段 5 正式界面 HUD：
+// - 底部三个水果切换按钮（葡萄 / 桃子 / 橘子，高亮当前）
+// - 右侧竖向柔软度滑块（0~100，实时调用 squishy.setSoftness）
+// - 右上角「再来一个」按钮（调用 squishy.respawn()）+ 声音开关
+// - 首次打开简短引导浮层（请求摄像头权限 → 提示俯视悬手姿势；检出手或点击即关；?test=1 或 landmarks/video 模式不挡画面）
+// - 无摄像头 / 拒绝权限时显示提示「摄像头未开启，已退回触摸/鼠标操作」，露出触摸/鼠标工具并支持直接捏水果（A5.12）
+// - ?classic=1 时不挂载。
+
+const FRUITS = [
+  { key: 'grape', icon: '🍇', label: '葡萄', defaultSoftness: 68 },
+  { key: 'peach', icon: '🍑', label: '桃子', defaultSoftness: 92 },
+  { key: 'orange', icon: '🍊', label: '橘子', defaultSoftness: 45 },
+];
+
+export function createFruitUI({ squishy, params = new URLSearchParams(location.search), onRequestCamera = null, onBeforeSwitchFruit = null } = {}) {
+  if (params.has('classic')) return null;
+
+  const isTest = params.get('test') === '1';
+  const inputKind = params.get('input') || 'camera';
+  const isRealCameraMode = !isTest && !params.has('input');
+
+  const style = document.createElement('style');
+  style.id = 'fruit-ui-style';
+  style.textContent = `
+    body.fruit-hud-active :is(#back, #bottom, #topright) { display: none !important; }
+    body.fruit-hud-active:not(.fruit-touch-fallback) #tools { display: none !important; }
+    body.fruit-hud-active.fruit-touch-fallback #tools {
+      top: 50%; left: 12px; bottom: auto; transform: translateY(-50%);
+      flex-direction: column; z-index: 42;
+    }
+    body.clean #fruit-hud { display: none !important; }
+    #fruit-hud { position: fixed; inset: 0; pointer-events: none; z-index: 45; font-family: "PingFang SC","Microsoft YaHei",system-ui,sans-serif; color: #4a3525; }
+    #fruit-hud button, #fruit-hud input { pointer-events: auto; }
+    .fh-glass {
+      background: rgba(255, 250, 244, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+      box-shadow: 0 8px 26px rgba(90, 55, 25, 0.16);
+    }
+    #fruit-topbar {
+      position: fixed; right: calc(14px + env(safe-area-inset-right)); top: calc(14px + env(safe-area-inset-top));
+      display: flex; gap: 8px; align-items: center; pointer-events: auto;
+    }
+    #fruit-respawn {
+      height: 38px; padding: 0 15px; border-radius: 999px; font-size: 13px; font-weight: 600;
+      color: #4a3525; cursor: pointer; transition: transform .14s, background .18s;
+    }
+    #fruit-respawn:active { transform: scale(0.95); }
+    #fruit-sound {
+      width: 38px; height: 38px; border-radius: 50%; font-size: 17px;
+      display: flex; align-items: center; justify-content: center; cursor: pointer;
+    }
+    #fruit-dock {
+      position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom));
+      transform: translateX(-50%); display: flex; gap: 6px; padding: 6px; border-radius: 999px;
+      pointer-events: auto;
+    }
+    #fruit-dock button {
+      display: flex; align-items: center; gap: 6px; padding: 9px 18px; border-radius: 999px;
+      background: transparent; border: none; font-size: 14px; font-weight: 600; color: #5b4330;
+      cursor: pointer; transition: transform .15s, background .18s, box-shadow .18s; white-space: nowrap;
+    }
+    #fruit-dock button i { font-style: normal; font-size: 19px; line-height: 1; }
+    #fruit-dock button.on {
+      background: #fff; color: #c84b31;
+      box-shadow: 0 4px 14px rgba(140, 75, 40, 0.22);
+    }
+    #fruit-dock button:active { transform: scale(0.96); }
+    #fruit-softness-wrap {
+      position: fixed; right: calc(14px + env(safe-area-inset-right)); top: 50%;
+      transform: translateY(-50%); padding: 12px 10px; border-radius: 24px;
+      display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: auto;
+    }
+    #fruit-softness-wrap .fh-lbl { font-size: 11px; font-weight: 600; opacity: 0.78; writing-mode: horizontal-tb; }
+    #fruit-softness-val { font-size: 12px; font-weight: 700; color: #b84a27; min-width: 26px; text-align: center; }
+    #fruit-softness-track {
+      height: 136px; width: 28px; display: flex; align-items: center; justify-content: center;
+    }
+    #fruit-softness {
+      -webkit-appearance: none; appearance: none;
+      width: 128px; height: 6px; border-radius: 999px;
+      background: linear-gradient(90deg, #e0c3a5 0%, #ff8fab 100%);
+      transform: rotate(-90deg); cursor: pointer; outline: none;
+    }
+    #fruit-softness::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none;
+      width: 20px; height: 20px; border-radius: 50%; background: #fff;
+      border: 2px solid #e06d53; box-shadow: 0 2px 8px rgba(0,0,0,0.22); cursor: pointer;
+    }
+    #fruit-camera-notice {
+      position: fixed; left: 50%; top: calc(58px + env(safe-area-inset-top));
+      transform: translateX(-50%); padding: 7px 16px; border-radius: 999px;
+      font-size: 12.5px; font-weight: 600; color: #5c3b1e;
+      background: rgba(255, 248, 235, 0.90); border: 1px solid rgba(255,255,255,0.95);
+      box-shadow: 0 6px 20px rgba(80, 45, 15, 0.15);
+      display: none; pointer-events: auto; white-space: nowrap; max-width: 92vw;
+      overflow: hidden; text-overflow: ellipsis;
+    }
+    #fruit-camera-notice.on { display: block; }
+    #fruit-guide {
+      position: fixed; left: 50%; top: calc(64px + env(safe-area-inset-top));
+      transform: translateX(-50%); width: min(340px, 88vw); padding: 14px 16px;
+      border-radius: 20px; text-align: center; pointer-events: auto;
+      display: none; flex-direction: column; align-items: center; gap: 8px;
+    }
+    #fruit-guide.on { display: flex; }
+    #fruit-guide p { margin: 0; font-size: 13.5px; line-height: 1.5; font-weight: 600; color: #4a3525; }
+    #fruit-guide .fh-actions { display: flex; gap: 8px; margin-top: 2px; }
+    #fruit-guide button {
+      padding: 6px 14px; border-radius: 999px; border: none; font-size: 12.5px; font-weight: 600;
+      cursor: pointer; background: #e06d53; color: #fff;
+    }
+    #fruit-guide button.secondary { background: rgba(90,60,35,0.12); color: #4a3525; }
+  `;
+  document.head.appendChild(style);
+  document.body.classList.add('fruit-hud-active');
+
+  const root = document.createElement('div');
+  root.id = 'fruit-hud';
+  root.innerHTML = `
+    <div id="fruit-topbar">
+      <button id="fruit-respawn" class="fh-glass" type="button" data-action="respawn">↻ 再来一个</button>
+      <button id="fruit-sound" class="fh-glass" type="button" aria-label="声音开关" title="声音">🔊</button>
+    </div>
+    <div id="fruit-camera-notice" role="status" aria-live="polite"></div>
+    <div id="fruit-guide" class="fh-glass" role="dialog" aria-label="操作引导">
+      <p id="fruit-guide-text">把手机平放，手悬在屏幕上方 20～30 厘米，捏一下或握一下拳</p>
+      <div class="fh-actions">
+        <button id="fruit-guide-cam" type="button" style="display:none">开启摄像头</button>
+        <button id="fruit-guide-ok" type="button" class="secondary">知道了</button>
+      </div>
+    </div>
+    <div id="fruit-softness-wrap" class="fh-glass" aria-label="柔软度调节">
+      <span class="fh-lbl">软</span>
+      <div id="fruit-softness-track">
+        <input id="fruit-softness" type="range" min="0" max="100" step="1" value="68" aria-label="柔软度">
+      </div>
+      <span class="fh-lbl">硬</span>
+      <span id="fruit-softness-val">68</span>
+    </div>
+    <div id="fruit-dock" class="fh-glass" role="tablist" aria-label="水果切换">
+      ${FRUITS.map((f) => `<button type="button" data-fruit="${f.key}" role="tab"><i>${f.icon}</i><span>${f.label}</span></button>`).join('')}
+    </div>
+  `;
+  document.body.appendChild(root);
+
+  const respawnBtn = root.querySelector('#fruit-respawn');
+  const soundBtn = root.querySelector('#fruit-sound');
+  const slider = root.querySelector('#fruit-softness');
+  const sliderVal = root.querySelector('#fruit-softness-val');
+  const dockBtns = [...root.querySelectorAll('#fruit-dock button[data-fruit]')];
+  const noticeEl = root.querySelector('#fruit-camera-notice');
+  const guideEl = root.querySelector('#fruit-guide');
+  const guideCamBtn = root.querySelector('#fruit-guide-cam');
+  const guideOkBtn = root.querySelector('#fruit-guide-ok');
+
+  let sliderDragging = false;
+  slider.addEventListener('pointerdown', () => { sliderDragging = true; });
+  addEventListener('pointerup', () => { sliderDragging = false; }, { passive: true });
+
+  function syncFromSquishy() {
+    const st = squishy?.state?.();
+    const cur = st?.toy ?? st?.name ?? '';
+    for (const b of dockBtns) b.classList.toggle('on', b.dataset.fruit === cur);
+    if (!sliderDragging) {
+      const soft = Math.round(
+        Number(st?.softness ?? squishy?.getSoftness?.() ?? FRUITS.find((f) => f.key === cur)?.defaultSoftness ?? 68),
+      );
+      if (Number.isFinite(soft) && slider.value !== String(soft)) {
+        slider.value = String(soft);
+        sliderVal.textContent = String(soft);
+      }
+    }
+    const origSound = document.getElementById('sound');
+    if (origSound && origSound.textContent && soundBtn.textContent !== origSound.textContent) {
+      soundBtn.textContent = origSound.textContent;
+    }
+  }
+
+  for (const b of dockBtns) {
+    b.addEventListener('click', () => {
+      const name = b.dataset.fruit;
+      onBeforeSwitchFruit?.(name);
+      squishy?.loadToy?.(name);
+      syncFromSquishy();
+    });
+  }
+
+  const onSlide = () => {
+    const v = Number(slider.value);
+    sliderVal.textContent = String(v);
+    squishy?.setSoftness?.(v);
+  };
+  slider.addEventListener('input', onSlide);
+  slider.addEventListener('change', onSlide);
+
+  respawnBtn.addEventListener('click', () => {
+    squishy?.respawn?.();
+    syncFromSquishy();
+  });
+
+  soundBtn.addEventListener('click', () => {
+    const orig = document.getElementById('sound');
+    if (orig) {
+      orig.click();
+      soundBtn.textContent = orig.textContent || '🔊';
+    } else {
+      soundBtn.textContent = soundBtn.textContent === '🔊' ? '🔇' : '🔊';
+    }
+  });
+
+  // 引导层：仅真实摄像头模式首次打开显示，不挡 ?test=1 和 landmarks/video 回放
+  let guideDismissed = false;
+  function dismissGuide() {
+    if (guideDismissed) return;
+    guideDismissed = true;
+    guideEl.classList.remove('on');
+    try { sessionStorage.setItem('soft_fruit_guide_seen', '1'); } catch {}
+  }
+  guideOkBtn.addEventListener('click', dismissGuide);
+  if (onRequestCamera) {
+    guideCamBtn.addEventListener('click', () => onRequestCamera());
+  }
+
+  if (isRealCameraMode && inputKind === 'camera') {
+    let seen = false;
+    try { seen = sessionStorage.getItem('soft_fruit_guide_seen') === '1'; } catch {}
+    if (!seen) guideEl.classList.add('on');
+  }
+
+  function setCameraFallback(reason = '') {
+    dismissGuide();
+    noticeEl.textContent = reason || '摄像头未开启，已退回触摸/鼠标操作';
+    noticeEl.classList.add('on');
+    document.body.classList.add('fruit-touch-fallback');
+  }
+
+  function setCameraReady() {
+    noticeEl.classList.remove('on');
+    document.body.classList.remove('fruit-touch-fallback');
+  }
+
+  function notifyHandDetected() {
+    if (!guideDismissed) dismissGuide();
+  }
+
+  syncFromSquishy();
+
+  return {
+    root,
+    sync: syncFromSquishy,
+    setCameraFallback,
+    setCameraReady,
+    notifyHandDetected,
+    dismissGuide,
+  };
+}

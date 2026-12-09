@@ -34,3 +34,8 @@
 2026-12-10|qa：A4.2 断言有效轮次中至少2轮 stretch≥1.3（实测4/9，总峰值2.87），A4.3 同读 stretch/extent/deform|V06 多个轮次很短或第二只手未命中，stretch 按定义=1|tests/e2e/phase4-pull.spec.js
 2026-12-10|A4.2 口径裁定：有效轮次里 stretch 峰值≥1.3 取「至少2轮」（与 A2.8 对称）|协调者裁定(#46)|tests/e2e/phase4-pull.spec.js
 2026-12-10 | 手触点 held 阈值 0.4/释放 0.2、深度逼近速率×1.5（仅手触点） | 降低攥住延迟（复核建议） | index.html
+2026-12-10|qa：生成橘子剥皮合成序列 scripts/gen-peel-synthetic.mjs（从 V03 真实捏帧围绕中心 12 个方位角两指捏住向外拖动），无 autoplace 下测试整片剥皮 A5.8|测试单次 peeled>=1 且完整回放 peeled===peelTotal|scripts/gen-peel-synthetic.mjs, fixtures/landmarks/synthetic/orange-peel.json, tests/e2e/phase5-fruits.spec.js
+2026-12-10 | 阶段5 水果造型与果皮分片：按葡萄→桃子→橘子顺序实现于 src/fruits/{grape,peach,orange,index}.js；葡萄 size=0.74 带9大片半透明紫霜薄壳与晶莹果肉；桃子 size=1.12 纵向桃缝+sheen天鹅绒毛质感；橘子内层10瓣纵沟+橘络贴图，外层10瓣36°扇区厚果皮（每片18小片共180片），俯视12方位外拉全覆盖 | 严格遵循 CONTRACT.md 第3节与计划第5节 | src/fruits/*
+2026-12-10 | 阶段5正式模式：无 ?classic=1 参数时默认进入俯视桌面水果模式（缺省玩具 grape），?classic=1 保留原版 30 个捏捏首页菜单 | 满足 1.4/5.4 正式入口与 G6 原版兼容 | index.html
+2026-12-10 | 柔软度 0~100 采用对数 kShape(950→160→22) + damp(14→30→340) + softDepthScale(0.26→0.85→1.15) + SLS 黏弹记忆(u>0.55 时按压暂时印入 q 并以 ~1.5s 时间常数回弹至 q0，press 相对 q0 计算) | 同时满足 A5.1(100 峰值≥1.5×0 且恢复更慢)、A5.7(桃子松手 1s 留指印>0.1) 与 3s 内自然回弹 | index.html
+2026-12-10 | 橘子剥皮采用完整方案（不走降级）：10 大片果皮在 pinch 外拉过阈值(世界>0.16 或屏幕>22px)时整片 3D 掀起外翻跟随触点（35% 固定种子概率连带邻片 1~2 小碎片），松手或拉远受重力掉落，grab 握拳不剥皮不误爆 | 满足 A5.8 整片掀起与 A5.4 不误爆 | index.html

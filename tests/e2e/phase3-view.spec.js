@@ -97,24 +97,40 @@ test('A3.8 补丁记录与 G6：UPSTREAM-PATCHES.md 有内容；鼠标捏/压/�
   expect(items).toBeGreaterThanOrEqual(5);
 
   const errs = collectErrors(page);
-  await page.goto('index.html'); // 无参数：原版菜单
-  await page.click('button[data-toy="crisp"]');
-  await page.waitForTimeout(2000);
+  // 1) 无参数正式模式：直接显示默认水果桌面，鼠标可压/捏/戳
+  await page.goto('index.html');
+  await page.waitForFunction(() => window.squishy, null, { timeout: 15000 });
+  await page.evaluate(() => window.squishy.ready);
+  await page.waitForTimeout(1200);
+  await page.evaluate(() => {
+    for (const el of document.querySelectorAll('button')) {
+      if (/开始|知道|关闭|跳过|体验/.test(el.textContent || '')) el.click();
+    }
+  }).catch(() => {});
   const box = await page.locator('canvas#stage').boundingBox();
   const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
-  // 压：按住不动 1 秒
   await page.mouse.move(cx, cy);
   await page.mouse.down();
-  await page.waitForTimeout(1000);
-  const pressed = await page.evaluate(() => (window.squishy ? window.squishy.state().maxPress : null));
+  await page.waitForTimeout(900);
+  const pressed = await page.evaluate(() => window.squishy.state().maxPress);
   await page.mouse.up();
-  // 捏/拖：按住拖动
-  await page.mouse.move(cx, cy); await page.mouse.down(); await page.mouse.move(cx + 60, cy + 30, { steps: 10 }); await page.waitForTimeout(300); await page.mouse.up();
-  // 戳：快速点击
-  await page.mouse.click(cx - 30, cy - 20);
-  await page.waitForTimeout(500);
-  report('G6', { maxPressWhilePressed: pressed });
-  if (pressed !== null) expect(pressed).toBeGreaterThan(0.05);
+  await page.mouse.move(cx, cy); await page.mouse.down(); await page.mouse.move(cx + 55, cy + 25, { steps: 10 }); await page.waitForTimeout(250); await page.mouse.up();
+  await page.mouse.click(cx - 25, cy - 18);
+  await page.waitForTimeout(300);
+
+  // 2) ?classic=1 原版卡片菜单仍正常
+  await page.goto('index.html?classic=1');
+  await page.click('button[data-toy="crisp"]');
+  await page.waitForTimeout(1500);
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.waitForTimeout(800);
+  const classicPressed = await page.evaluate(() => window.squishy.state().maxPress);
+  await page.mouse.up();
+
+  report('G6', { maxPressWhilePressed: pressed, classicPressed });
+  expect(pressed).toBeGreaterThan(0.05);
+  expect(classicPressed).toBeGreaterThan(0.05);
   expect(errs).toEqual([]);
 });
 

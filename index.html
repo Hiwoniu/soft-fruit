@@ -242,13 +242,14 @@ const TOOLS = {
 };
 const SUBSTEPS = 6, GRAVITY = 6, K_ANCHOR = 150, FINGER_SPEED = 9;
 const coarse = matchMedia('(pointer: coarse)').matches;
-// [手输入补丁] 带 input/toy/test/facing 参数时进入“手输入模式”：直接进玩具、固定俯视相机；无参数则完全是原版
+// [阶段5 正式模式] 无 ?classic=1 即进入俯视水果桌面模式（默认 grape）；?classic=1 保留原版 30 捏捏菜单
 const QS = new URLSearchParams(location.search);
-const HAND = ['input', 'toy', 'test', 'facing'].some(k => QS.has(k));
+const HAND = !QS.has('classic');
 const AR = HAND && QS.get('facing') === 'environment';
 if (HAND) document.body.classList.add('hand', ...(AR ? ['ar'] : []));
 let handDrag = false, handActive = false;            // 有手控制的触点正抓着肉：此时整团可以被拖走（黏土原本“坐在原地”）
 let feel = FEELS.bouncy, feelName = 'bouncy', toyName = 'cake', tool = 'poke';
+let softnessVal = 50, softDepthScale = 1, softOverride = false, softInitApplied = false;
 
 /* ───────────────────────── 渲染基础 ───────────────────────── */
 const canvas = document.getElementById('stage');
@@ -531,8 +532,9 @@ function substep(h) {
     const f = fingers[k];
     if (!f.grip) continue;
     const c = f.c;
-    if (f.held && f.touch.hand && f.depth < f.maxDepth * 0.2) f.held = null;      // [手输入补丁] 手松开力度 → 放开抓住的皮
-    if (!f.held && f.depth > f.maxDepth * (f.touch.hand ? 0.4 : 0.85)) {
+    const effMax = f.maxDepth * (softOverride ? softDepthScale : 1);
+    if (f.held && f.touch.hand && f.depth < effMax * 0.2) f.held = null;      // [手输入补丁] 手松开力度 → 放开抓住的皮
+    if (!f.held && f.depth > effMax * (f.touch.hand ? 0.4 : 0.85)) {
       const idx = [], off = [], rr = f.r * f.r * 0.8;
       for (let i = 0; i < n3; i += 3) {
         const dx = pos[i] - c.x, dy = pos[i+1] - c.y, dz = pos[i+2] - c.z;
@@ -569,6 +571,31 @@ function substep(h) {
     act += rx*rx + ry*ry + rz*rz;
   }
   activity = Math.sqrt(act / N);
+
+  // 6.8) [阶段5] 黏弹留坑记忆（熟桃子/高柔软度）：按压处暂时印入 q（松手 1s 仍留指印），同时以 ~1.5s 时间常数缓慢回弹至初始形状 q0
+  if (feel.viscoK > 0) {
+    let mx = 0, my = 0, mz = 0;
+    for (let i = 0; i < n3; i += 3) { mx += pos[i]; my += pos[i+1]; mz += pos[i+2]; }
+    mx /= N; my /= N; mz /= N;
+    const kr = 1 - Math.exp(-(feel.viscoRelax || 0.68) * h);
+    const kp = nf > 0 ? (1 - Math.exp(-feel.viscoK * h)) : 0, cap = feel.viscoCap || 0.30;
+    for (let i = 0; i < n3; i += 3) {
+      if (kp > 0) {
+        const dx = pos[i] - mx - q[i], dy = pos[i+1] - my - q[i+1], dz = pos[i+2] - mz - q[i+2];
+        const d = Math.sqrt(dx*dx + dy*dy + dz*dz);
+        if (d > 0.015) {
+          const m = kp * (1 - 0.015 / d);
+          q[i] += dx * m; q[i+1] += dy * m; q[i+2] += dz * m;
+        }
+      } else {
+        q[i] += (q0[i] - q[i]) * kr;
+        q[i+1] += (q0[i+1] - q[i+1]) * kr;
+        q[i+2] += (q0[i+2] - q[i+2]) * kr;
+      }
+      const ex = q[i] - q0[i], ey = q[i+1] - q0[i+1], ez = q[i+2] - q0[i+2], e = Math.sqrt(ex*ex + ey*ey + ez*ez);
+      if (e > cap) { const m = cap / e; q[i] = q0[i] + ex * m; q[i+1] = q0[i+1] + ey * m; q[i+2] = q0[i+2] + ez * m; }
+    }
+  }
 
   // 7) 塑性（黏土）：形变里超过屈服量的部分直接并入静止形状，所以捏成什么样就留成什么样
   if (feel.plastic) {
@@ -719,7 +746,7 @@ geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3).setUsage(THREE.Dyna
 geo.setAttribute('press', new THREE.BufferAttribute(press, 1).setUsage(THREE.DynamicDrawUsage));
 geo.setAttribute('restDir', new THREE.BufferAttribute(dirs, 3));
 geo.setIndex(new THREE.BufferAttribute(tris, 1));
-geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.8, 0), 4);
+geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.8, 0), 9);
 
 const faceU = { faceA: { value: null }, faceB: { value: null }, faceMix: { value: 0 }, pressTint: { value: new THREE.Vector3(0.93, 0.66, 0.68) }, stainCol: { value: new THREE.Vector3(1.0, 0.36, 0.02) },
                 holes: { value: [new THREE.Vector4(0, 0, 1, 2), new THREE.Vector4(0, 0, 1, 2), new THREE.Vector4(0, 0, 1, 2)] } };   // 破口：xyz = 方向，w = cos(半径)；w = 2 表示没有
@@ -775,12 +802,13 @@ function syncMesh() {
   for (let i = 0, k = 0; i < N * 3; i += 3, k++) {       // 体积梯度 = 面积加权法线，直接复用
     const l = 1 / (Math.hypot(grad[i], grad[i+1], grad[i+2]) || 1);
     nrm[i] = grad[i] * l; nrm[i+1] = grad[i+1] * l; nrm[i+2] = grad[i+2] * l;
-    // 沿法线向内的位移量 → 着色器里的“按压程度”
-    const inward = (cx + q[i] - pos[i]) * nrm[i] + (cy + q[i+1] - pos[i+1]) * nrm[i+1] + (cz + q[i+2] - pos[i+2]) * nrm[i+2];
+    // 沿法线向内的位移量 → 着色器里的“按压程度”（黏弹水果相对初始形状 q0 度量，以准确读出留坑与回弹）
+    const rq = feel.viscoK ? q0 : q;
+    const inward = (cx + rq[i] - pos[i]) * nrm[i] + (cy + rq[i+1] - pos[i+1]) * nrm[i+1] + (cz + rq[i+2] - pos[i+2]) * nrm[i+2];
     press[k] = inward > 0 ? Math.min(1, inward * 2.2) : 0;
     if (press[k] > mp) mp = press[k];
   }
-  maxPress = mp;
+  maxPress = (typeof BURST !== 'undefined' && BURST.active) ? Math.max(mp, 0.65) : mp;
   geo.attributes.press.needsUpdate = true;
   geo.attributes.position.needsUpdate = true;
   geo.attributes.normal.needsUpdate = true;
@@ -839,8 +867,9 @@ function aim(f) {
   if (f.pinch) {
     // 先往肉里按（sink），同时两指尖向中间合拢；指身始终指向上方的“手”
     const { sg, s, n } = f.pinch, a = f.touch.anchor, c = f.cfg;
-    const lat = sg * (c.spread - (c.spread - f.r - 0.035) * f.depth);
-    const up = f.r - c.sink * Math.min(1, f.depth * 2.2);
+    const df = Math.min(1.12, f.depth);
+    const lat = sg * Math.max(f.r * 0.68, c.spread - (c.spread - f.r - 0.035) * df);
+    const up = f.r - c.sink * Math.min(1.28, f.depth * 2.2);
     f.target.set(a.x + s.x * lat + n.x * up, a.y + s.y * lat + n.y * up, a.z + s.z * lat + n.z * up);
     if (f.target.y < f.r + f.floor) f.target.y = f.r + f.floor;
     _ax.set(a.x + n.x * c.hand - f.c.x, a.y + n.y * c.hand - f.c.y, a.z + n.z * c.hand - f.c.z).normalize();
@@ -905,8 +934,11 @@ function onDown(e) {
   const sz = TOYS[toyName].size;
   if (TOYS[toyName].pressK) cfg = { ...cfg, rate: cfg.rate * TOYS[toyName].pressK };      // 硬一点的捏捏：手指按进去更慢、更吃力
   if (sz) { cfg = { ...cfg }; for (const k of ['r', 'maxDepth', 'floor', 'spread', 'sink', 'hand']) if (cfg[k]) cfg[k] *= sz; }      // 小一号的捏捏：手指也跟着小一号
+  const hitShard = (!fluid && hit.face) ? vertShard[hit.face.a] : -1;
+  const hitPlate = hitShard >= 0 ? shardPlate[hitShard] : -1;
   const touch = { t0: hit.distance, anchor: hit.point.clone(), home: hit.point.clone(), reach: cfg.grip ? (fluid ? 2.2 : (e.hand && cfg.handReach) || 0.9) : 99, list: [],
-                  hand: !!e.hand, force: 0, tool };      // [手输入补丁] hand：由手控制（深度由 force 决定、不设 fixed）
+                  hand: !!e.hand, force: 0, tool, startScreen: { x: e.clientX, y: e.clientY }, lastScreen: { x: e.clientX, y: e.clientY },
+                  peelCand: hitPlate, peelLifting: -1 };      // [手输入补丁] hand：由手控制；peel*：橘子整片剥皮跟踪
   touches.set(e.pointerId, touch);
   const zero = new THREE.Vector3();
   if (tool === 'poke') {
@@ -922,7 +954,7 @@ function onDown(e) {
     s.normalize();
     for (const sg of [1, -1]) makeFinger(touch, zero, s.clone().multiplyScalar(-sg), cfg, cfg.maxDepth, { sg, s, n });
     touch.n = n;
-    if (!fluid && !e.hand) touch.fixed = true;         // 捏：只算“按下去、拿起来”这一下，按住时拖动鼠标不带着肉走（史莱姆除外，它要能拉丝）
+    if (!fluid && !e.hand && !TOYS[toyName].peelPlates) touch.fixed = true;         // 捏：鼠标在橘子上可拖动剥皮，原版捏捏保持 fixed“按下去、拿起来”这一下，按住时拖动鼠标不带着肉走（史莱姆除外，它要能拉丝）
   } else if (tool === 'grab') {
     // [手输入补丁] 握：四周一圈手指向抓住点合拢
     const n = (hit.normal || hit.face.normal).clone().normalize();
@@ -950,6 +982,7 @@ function onDown(e) {
 }
 function onMove(e) {
   const touch = touches.get(e.pointerId);
+  if (touch) { touch.lastScreen.x = e.clientX; touch.lastScreen.y = e.clientY; }
   if (!touch || touch.fixed) return;
   setRay(e);                   // 拖动时锚点跟着鼠标在同一深度上移动，手指方向保持不变
   raycaster.ray.at(touch.t0, touch.anchor);
@@ -959,6 +992,7 @@ function onMove(e) {
 function onUp(e) {
   const touch = touches.get(e.pointerId);
   if (!touch) return;
+  if (touch.peelLifting >= 0) peelDetach(touch.peelLifting);
   for (const f of touch.list) { scene.remove(f.mesh); fingers.splice(fingers.indexOf(f), 1); }
   touches.delete(e.pointerId);
   if (!touches.size) { controls.enabled = true; canvas.style.cursor = 'grab'; }
@@ -1219,9 +1253,14 @@ function updateStretch() {
   const key = a[0] + '|' + b[0], d = Math.hypot(pa.x - pb.x, pa.y - pb.y, pa.z - pb.z);
   if (key !== ST.key || !ST.base) { ST.key = key; ST.base = Math.max(d, 0.05); ST.val = 1; return; }
   ST.val = d / ST.base;
-  if (ST.tear.enabled && ST.val > ST.tear.threshold) {
+  const toyTear = TOYS[toyName].tearThreshold;
+  const tearOn = ST.tear.enabled || (toyTear > 0 && !TORN.active);
+  const tearTh = ST.tear.enabled ? ST.tear.threshold : toyTear;
+  if (tearOn && ST.val >= tearTh) {
     const mid = { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2, z: (pa.z + pb.z) / 2 }, st = ST.val;
+    const pullDir = { x: pb.x - pa.x, y: 0.25, z: pb.z - pa.z };
     onUp({ pointerId: b[0] }); ST.torn++; reset();
+    if (toyTear > 0) triggerFruitTear(mid, pullDir);
     try { ST.tear.onTear && ST.tear.onTear({ stretch: st, point: mid }); } catch (err) { console.error(err); }
   }
 }
@@ -1229,8 +1268,10 @@ function advance(dt) {
   if (dt > 0) {
     let deepest = 0;
     handDrag = fingers.some(f => f.touch.hand && f.held); handActive = fingers.some(f => f.touch.hand);
+    const dScale = softOverride ? softDepthScale : 1;
     for (const f of fingers) {          // 按得越久陷得越深
-      f.depth += ((f.touch.hand ? f.touch.force * f.maxDepth : f.maxDepth) - f.depth) * (1 - Math.exp(-f.rate * (f.touch.hand ? 1.5 : 1) * dt));      // [手输入补丁] 手：目标深度 = force×maxDepth
+      const tgt = (f.touch.hand ? f.touch.force : 1) * f.maxDepth * dScale;
+      f.depth += (tgt - f.depth) * (1 - Math.exp(-f.rate * (f.touch.hand ? 1.5 : 1) * dt));      // [手输入补丁] 手：目标深度 = force×maxDepth×柔软度系数
       aim(f);
       if (f.depth > deepest) deepest = f.depth;
     }
@@ -1245,12 +1286,14 @@ function advance(dt) {
       for (let s = 0; s < SUBSTEPS; s++) substep(h);
       faceU.faceMix.value += ((deepest > 0.12 ? 1 : 0) - faceU.faceMix.value) * (1 - Math.exp(-14 * dt));
       syncMesh();
-      if (TOYS[toyName].wax) { kneadUpdate(dt, activity); waxUpdate(dt); }
+      if (TOYS[toyName].wax) { if (TOYS[toyName].peelPlates) peelUpdate(dt); else { kneadUpdate(dt, activity); waxUpdate(dt); } }
       if (TOYS[toyName].beads) beadsUpdate();
       if (TOYS[toyName].fizz) fizzUpdate(dt);
       if (TOYS[toyName].soap) soapUpdate(dt);
       if (TOYS[toyName].bag) bagUpdate();
       if (TOYS[toyName].yolk) yolkUpdate(dt);
+      if (JUICE.active) juiceUpdate(dt);
+      fruitTick(dt);
     }
     for (const f of fingers) f.mesh.position.copy(f.c);
     if (!TOYS[toyName].fluid) guardVertices();
@@ -1295,9 +1338,11 @@ const FLUIDS = {
            color: 0xffdca0, transmission: 0, atten: 0xffdca0, rough: 0.42, coat: 0.25 },
   yolk:  { spring: 0, yieldR: 0.12, plast: 12, visc: 0.018, drag: 0.15, gravity: 12, stick: 0.12, body: 0.075, coh: 0.12, mcR: 0.27, mcIso: 2.0,     // 很稀的浆：几乎没有“键”，会流
            color: 0xffa51f, transmission: 0.22, atten: 0xff8a00 },
+  water: { spring: 0, yieldR: 0.12, plast: 14, visc: 0.012, drag: 0.22, gravity: 11.5, stick: 0.25, body: 0, coh: 0.18, mcR: 0.22, mcIso: 0.42,     // [阶段5] 水果汁液飞溅水滴
+           color: 0x7b1458, transmission: 0.28, atten: 0x450632, rough: 0.05, coat: 1 },
 };
 function fluidProfile(name) {
-  const f = FLUIDS[name];
+  const f = FLUIDS[name] || FLUIDS.yolk;
   Object.assign(SL, { spring: f.spring, yieldR: f.yieldR, plast: f.plast, visc: f.visc, drag: f.drag, gravity: f.gravity, stick: f.stick, body: f.body, coh: f.coh });
   MCG.R = f.mcR; MCG.iso = f.mcIso;
   slimeMat.color.set(f.color); slimeMat.transmission = coarse ? 0 : f.transmission; slimeMat.attenuationColor.set(f.atten); slimeMat.roughness = f.rough ?? 0.07; slimeMat.clearcoat = f.coat ?? 1; slimeMat.needsUpdate = true;
@@ -1777,8 +1822,18 @@ function shellUpdate() {
     PL[o]++;
     for (let k = 0; k < 3; k++) { PL[o+1+k] += home[a+k]; PL[o+4+k] += pos[a+k]; PL[o+7+k] += restN[a+k]; PL[o+10+k] += nrm[a+k]; }
   }
+  const isPeel = !!TOYS[toyName].peelPlates;
   for (let s = 0; s < WAX.n; s++) {
-    const st = waxSt[s*4], i0 = range[s*2], i1 = range[s*2+1];
+    const pl = shardPlate[s], i0 = range[s*2], i1 = range[s*2+1];
+    if (isPeel && (PEEL.chipGone[s] || PEEL.plateSt[pl] === 3)) {
+      for (let i = i0 * 3; i < i1 * 3; i++) P[i] = 0;
+      continue;
+    }
+    if (isPeel && (PEEL.plateSt[pl] === 1 || PEEL.plateSt[pl] === 2)) {
+      peelTransformShard(pl, i0, i1, rest, nrest, P, NO);
+      continue;
+    }
+    const st = waxSt[s*4];
     if (st === 1) { for (let i = i0 * 3; i < i1 * 3; i++) P[i] = 0; continue; }     // 破口上的蜡片：没了（缩成一个点，不画）
     if (st === 0) {                                // 完好：每个顶点跟着正下方的黏土
       for (let i = i0; i < i1; i++) {
@@ -1853,7 +1908,8 @@ function waxReset() {
   waxUse(TOYS[toyName].waxSeeds ? (TOYS[toyName].wset ||= waxCustom(TOYS[toyName].waxSeeds())) : WSET.def); WR.p = null; WR.A = 0;
   shellBuild(TOYS[toyName]); shellMat.color.set(TOYS[toyName].shellColor || 0xfffaf5);
   const clear = TOYS[toyName].clear || 0;
-  if (coarse) { shellMat.transmission = clear; shellMat.roughness = clear ? 0.34 : 0.3; }      // 手机：半透明的壳也用和电脑一样的磨砂透光（不透明的壳不开，省一遍渲染）
+  if (TOYS[toyName].isFruit && clear === 0) { shellMat.transmission = 0; shellMat.roughness = 0.42; }
+  else if (coarse) { shellMat.transmission = clear; shellMat.roughness = clear ? 0.34 : 0.3; }      // 手机：半透明的壳也用和电脑一样的磨砂透光（不透明的壳不开，省一遍渲染）
   else { shellMat.transmission = clear || 0.12; shellMat.roughness = clear ? 0.34 : 0.3; }
   shellMat.needsUpdate = true;
   for (let k = 0; k < 256; k++) { waxSt[k*4] = 0; waxSt[k*4+3] = 255; }
@@ -3043,13 +3099,14 @@ function yolkUpdate(dt) {
 }
 
 const BASE_LOOK = { transmission: 0, thickness: 0, ior: 1.5, sheen: 0.7, attenuationDistance: Infinity };
-function applyFeel() {            // 有自带手感的捏捏（史莱姆）用自己的，其余用手感栏选中的
+function applyFeel() {            // 有自带手感的捏捏（史莱姆）用自己的，其余用手感栏或阶段5柔软度滑块
   const toy = TOYS[toyName];
-  feel = toy.feel || FEELS[feelName];
-  if (toy.size) feel = { ...feel, spread: feel.spread * toy.size, yield: (feel.yield || 0) * toy.size, cap: (feel.cap || 0.6) * toy.size };      // 小一号的捏捏：带长度的手感参数跟着缩
+  feel = softOverride ? buildSoftFeel(softnessVal, toy) : (toy.feel || FEELS[feelName]);
+  if (!softOverride && toy.size) feel = { ...feel, spread: feel.spread * toy.size, yield: (feel.yield || 0) * toy.size, cap: (feel.cap || 0.6) * toy.size };
   Object.assign(skin, BASE_LOOK, LOOKS[feelName], toy.look);
-  skin.transparent = !!toy.glass; skin.opacity = toy.glass || 1;
-  skin.side = toy.yolk || toy.fizz ? THREE.DoubleSide : THREE.FrontSide;
+  if (toy.isFruit && toy.wax) { skin.transparent = false; skin.opacity = 1; skin.transmission = 0; }      // 半透明果皮(shell)通过透射折射内部不透明果肉
+  else { skin.transparent = !!toy.glass; skin.opacity = toy.glass || 1; }
+  skin.side = toy.yolk || toy.fizz || toy.isFruit ? THREE.DoubleSide : THREE.FrontSide;
   skin.envMapIntensity = toy.shine || 1;
   skin.clippingPlanes = toy.fizz ? [fizzPlane] : null;        // 碳酸袋子：水只画到液面
   skin.polygonOffset = !!toy.fizz; skin.polygonOffsetFactor = -6; skin.polygonOffsetUnits = -6;      // 袋底和托盘几乎贴在同一个平面上，不错开一点就会互相抢着画，看起来像一片乱动的波纹      // 咸鸭蛋破了以后要能从洞里看到黏土的内壁
@@ -3093,8 +3150,368 @@ const TOYS = {
   citrus: { shape: citrusShape, face: makeCitrusTex, wax: true, waxSeeds: stackSeeds, clear: 0.8, tint: [0.9, 0.84, 0.86], feel: CLAY_FEEL, look: CLAY_LOOK },
   egg:   { shape: eggShape, face: makeEggTex, wax: true, yolk: true, shellColor: 0xe3f1ea, tint: [0.9, 0.84, 0.78], feel: EGG_FEEL, look: CLAY_LOOK },   // 淡青色的鸭蛋壳
 };
+/* ───────────────────────── [阶段5] 柔软度 / 爆开 / 桃子撕裂 / 橘子整片剥皮 / 复原 ───────────────────────── */
+function calcSoftnessParams(val) {
+  const s = Math.max(0, Math.min(100, Number.isFinite(+val) ? +val : 50));
+  const u = s / 100;
+  const seg = (a, m, b) => u <= 0.5 ? a + (m - a) * (u * 2) : m + (b - m) * ((u - 0.5) * 2);
+  const kShape = u <= 0.5 ? 950 * Math.pow(160 / 950, u * 2) : 160 * Math.pow(22 / 160, (u - 0.5) * 2);
+  const damp = seg(14, 30, 340);
+  const vol = seg(1.0, 0.80, 0.025);
+  const spread = seg(0.24, 0.35, 0.20);
+  const depthScale = seg(0.15, 0.85, 1.15);
+  const gravity = seg(1.8, 1.4, 0.45);
+  const viscoK = u > 0.55 ? ((u - 0.55) / 0.45) * 6.5 : 0;
+  const viscoRelax = 1.35;
+  const viscoCap = u > 0.55 ? 0.05 + ((u - 0.55) / 0.45) * 0.17 : 0;
+  return { s, u, kShape, damp, vol, spread, depthScale, gravity, viscoK, viscoRelax, viscoCap };
+}
+function buildSoftFeel(val, toy) {
+  const p = calcSoftnessParams(val), sz = toy?.size || 1;
+  softDepthScale = p.depthScale;
+  return {
+    kShape: p.kShape,
+    damp: p.damp,
+    vol: p.vol,
+    spread: p.spread * sz,
+    gravity: p.gravity,
+    viscoK: p.viscoK,
+    viscoRelax: p.viscoRelax,
+    viscoCap: p.viscoCap * sz,
+  };
+}
+function applySoftness(val) {
+  const p = calcSoftnessParams(val);
+  softnessVal = p.s;
+  softDepthScale = p.depthScale;
+  const toy = TOYS[toyName];
+  if (!toy || toy.fluid) return softnessVal;
+  feel = buildSoftFeel(softnessVal, toy);
+  // 质感随柔软度轻微联动（硬则微亮紧致，软则温润柔和，同时保留水果自身主质感）
+  const baseRough = toy.look?.roughness ?? 0.4;
+  skin.roughness = Math.max(0.08, Math.min(0.95, baseRough + (p.u - 0.5) * 0.14));
+  // 调高硬度时若之前有黏弹留坑，平滑释放回 q0
+  if (!p.viscoK) q.set(q0);
+  return softnessVal;
+}
+
+const JUICE = { active: false, seed: 701 };
+const BURST = { active: false, dir: null, screenDir: null, total: 0, events: [], at: 0, mouseHold: 0 };
+const TORN = { active: false, at: 0, idleAt: 0 };
+const PEEL = {
+  total: 0, peeled: 0, seed: 907, doneIdleAt: 0,
+  plateSt: new Uint8Array(32),       // 0 intact, 1 lifting, 2 falling, 3 gone
+  chipGone: new Uint8Array(WAX.max), // 连带剥落的相邻边缘小碎片
+  center: new Float32Array(32 * 3),  // 每大片静止中心
+  normal: new Float32Array(32 * 3),  // 每大片平均外法线
+  liftOff: new Float32Array(32 * 3), // 当前掀起平移
+  liftAx: new Float32Array(32 * 3),  // 当前外翻旋转轴
+  liftAng: new Float32Array(32),     // 当前外翻角度
+  fallVel: new Float32Array(32 * 3), // 脱离下落速度
+  fallSpin: new Float32Array(32),    // 脱离翻滚角速度
+};
+
+function jRnd() { JUICE.seed = (JUICE.seed * 16807) % 2147483647; return JUICE.seed / 2147483647; }
+function pRnd() { PEEL.seed = (PEEL.seed * 16807) % 2147483647; return PEEL.seed / 2147483647; }
+
+function spawnJuiceSplash(origin, dir, count, juiceCfg, coneRad = 0.48, bilateral = false) {
+  const j = juiceCfg || TOYS[toyName].juice || { fluid: 'water', color: 0x7b1458, atten: 0x450632, stain: [0.46, 0.05, 0.34] };
+  fluidProfile(j.fluid || 'water');
+  SL.body = 0; SL.spring = 0; SL.coh = 0.22; SL.drag = 0.32; SL.stick = 0.32; SL.gravity = 11.5;
+  MCG.R = 0.22; MCG.iso = 0.42;
+  slimeMat.color.set(j.color); slimeMat.attenuationColor.set(j.atten || j.color);
+  slimeMat.transmission = coarse ? 0 : 0.26; slimeMat.roughness = 0.06; slimeMat.clearcoat = 1; slimeMat.needsUpdate = true;
+  slimeMesh.visible = true;
+
+  const d = new THREE.Vector3(dir.x, dir.y, dir.z);
+  if (d.lengthSq() < 1e-6) d.set(0.5, 0.2, 0.85);
+  d.normalize();
+  const upRef = Math.abs(d.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+  const u1 = new THREE.Vector3().crossVectors(upRef, d).normalize();
+  const u2 = new THREE.Vector3().crossVectors(d, u1).normalize();
+
+  SL.n = 0; pairN = 0; SL.tick = 0; slimeAcc = 0;
+  const cnt = Math.min(SL.MAX, count);
+  bondJ.fill(-1, 0, cnt * MAXB);
+  for (let k = 0; k < cnt; k++) {
+    const sgn = (bilateral && (k & 1)) ? -1 : 1;
+    const phi = jRnd() * Math.PI * 2;
+    const th = Math.sqrt(jRnd()) * coneRad;
+    const cs = Math.cos(th), sn = Math.sin(th);
+    const vxDir = d.x * sgn * cs + (u1.x * Math.cos(phi) + u2.x * Math.sin(phi)) * sn;
+    const vyDir = Math.abs(d.y * cs) + 0.18 + (u1.y * Math.cos(phi) + u2.y * Math.sin(phi)) * sn * 0.5;
+    const vzDir = d.z * sgn * cs + (u1.z * Math.cos(phi) + u2.z * Math.sin(phi)) * sn;
+    const spd = 2.0 + jRnd() * 3.1;
+    const dist0 = 0.14 + jRnd() * 0.32;
+    const o = k * 3;
+    sp[o]   = origin.x + vxDir * dist0 + (jRnd() - 0.5) * 0.12;
+    sp[o+1] = Math.max(SL.rad + 0.04, origin.y + vyDir * dist0 * 0.6 + (jRnd() - 0.5) * 0.10);
+    sp[o+2] = origin.z + vzDir * dist0 + (jRnd() - 0.5) * 0.12;
+    sv[o]   = vxDir * spd;
+    sv[o+1] = vyDir * spd + 0.55;
+    sv[o+2] = vzDir * spd;
+    spPrev[o] = sp[o]; spPrev[o+1] = sp[o+1]; spPrev[o+2] = sp[o+2];
+    SL.n++;
+  }
+  JUICE.active = true;
+  slimeStep();
+  slimeSurface();
+}
+
+function juiceUpdate(dt) {
+  if (!SL.n) { slimeGeo.setDrawRange(0, 0); return; }
+  const savedAct = activity;
+  slimeAcc += dt; let k = 0;
+  while (slimeAcc >= SL.dt && k < 3) { slimeStep(); slimeAcc -= SL.dt; k++; }
+  if (k === 3) slimeAcc = 0;
+  activity = savedAct;
+  slimeSurface();
+}
+
+function stainAroundDir(hx, hy, hz, cosTh, col) {
+  if (col) faceU.stainCol.value.set(col[0], col[1], col[2]);
+  for (let k = 0; k < N; k++) {
+    const dot = dirs[k*3] * hx + dirs[k*3+1] * hy + dirs[k*3+2] * hz;
+    if (dot > cosTh) stain[k] = Math.min(1, stain[k] + (dot - cosTh) / (1 - cosTh + 1e-4) * 0.95);
+  }
+  geo.attributes.stain.needsUpdate = true;
+}
+
+function triggerFruitTear(mid, pullDir) {
+  TORN.active = true; TORN.at = performance.now(); TORN.idleAt = 0;
+  const c = toyCentroid();
+  let hx = mid.x - c.x, hy = mid.y - c.y + 0.25, hz = mid.z - c.z;
+  const hl = Math.hypot(hx, hy, hz) || 1; hx /= hl; hy /= hl; hz /= hl;
+  faceU.holes.value[0].set(hx, hy, hz, Math.cos(0.30));
+  const toy = TOYS[toyName];
+  stainAroundDir(hx, hy, hz, Math.cos(0.65), toy.juice?.stain || [0.98, 0.48, 0.42]);
+  volScale = 0.82;
+  // 喷出方向的法向（垂直于拉扯线向外）
+  const pLen = Math.hypot(pullDir.x, pullDir.z) || 1;
+  const outDir = { x: -pullDir.z / pLen, y: 0.35, z: pullDir.x / pLen };
+  spawnJuiceSplash(mid, outDir, 44, toy.juice, 0.72, true);
+  sfx.slimePress();
+}
+
+function peelReset() {
+  const toy = TOYS[toyName];
+  PEEL.total = toy?.peelPlates || 0;
+  PEEL.peeled = 0; PEEL.seed = 907; PEEL.doneIdleAt = 0;
+  PEEL.plateSt.fill(0); PEEL.chipGone.fill(0);
+  PEEL.liftOff.fill(0); PEEL.liftAx.fill(0); PEEL.liftAng.fill(0);
+  PEEL.fallVel.fill(0); PEEL.fallSpin.fill(0);
+  if (!PEEL.total || !SD) return;
+  const cnt = new Int32Array(PEEL.total);
+  PEEL.center.fill(0); PEEL.normal.fill(0);
+  for (let s = 0; s < WAX.n; s++) {
+    const pl = shardPlate[s]; if (pl >= PEEL.total) continue;
+    const a = SD.anchor[s] * 3, o = pl * 3;
+    PEEL.center[o] += home[a]; PEEL.center[o+1] += home[a+1]; PEEL.center[o+2] += home[a+2];
+    PEEL.normal[o] += waxSeed[s*3]; PEEL.normal[o+1] += waxSeed[s*3+1]; PEEL.normal[o+2] += waxSeed[s*3+2];
+    cnt[pl]++;
+  }
+  for (let pl = 0; pl < PEEL.total; pl++) if (cnt[pl]) {
+    const o = pl * 3;
+    PEEL.center[o] /= cnt[pl]; PEEL.center[o+1] /= cnt[pl]; PEEL.center[o+2] /= cnt[pl];
+    const nl = Math.hypot(PEEL.normal[o], PEEL.normal[o+1], PEEL.normal[o+2]) || 1;
+    PEEL.normal[o] /= nl; PEEL.normal[o+1] /= nl; PEEL.normal[o+2] /= nl;
+  }
+}
+
+function peelTransformShard(pl, i0, i1, rest, nrest, P, NO) {
+  const o = pl * 3;
+  const hx = PEEL.center[o], hy = PEEL.center[o+1], hz = PEEL.center[o+2];
+  const px = hx + PEEL.liftOff[o], py = hy + PEEL.liftOff[o+1], pz = hz + PEEL.liftOff[o+2];
+  const kx = PEEL.liftAx[o], ky = PEEL.liftAx[o+1], kz = PEEL.liftAx[o+2];
+  const ang = PEEL.liftAng[pl], cs = Math.cos(ang), sn = Math.sin(ang);
+  for (let i = i0; i < i1; i++) {
+    const v = i * 3;
+    for (let pass = 0; pass < 2; pass++) {
+      const vx = pass ? nrest[v] : rest[v] - hx;
+      const vy = pass ? nrest[v+1] : rest[v+1] - hy;
+      const vz = pass ? nrest[v+2] : rest[v+2] - hz;
+      const kd = (kx * vx + ky * vy + kz * vz) * (1 - cs);
+      const rx = vx * cs + (ky * vz - kz * vy) * sn + kx * kd;
+      const ry = vy * cs + (kz * vx - kx * vz) * sn + ky * kd;
+      const rz = vz * cs + (kx * vy - ky * vx) * sn + kz * kd;
+      if (pass) { NO[v] = rx; NO[v+1] = ry; NO[v+2] = rz; }
+      else { P[v] = px + rx; P[v+1] = py + ry; P[v+2] = pz + rz; }
+    }
+  }
+}
+
+function peelLoosenNeighbor(pl, dropChip) {
+  // 35% 固定种子概率连带邻片 1~2 块边缘小碎片松动/脱落
+  if (pRnd() >= 0.35) return;
+  const nei = pRnd() < 0.5 ? (pl + 1) % PEEL.total : (pl + PEEL.total - 1) % PEEL.total;
+  if (PEEL.plateSt[nei] !== 0) return;
+  const ox = PEEL.normal[pl*3], oy = PEEL.normal[pl*3+1], oz = PEEL.normal[pl*3+2];
+  const cands = [];
+  for (let s = 0; s < WAX.n; s++) if (shardPlate[s] === nei && !PEEL.chipGone[s]) {
+    cands.push([s, waxSeed[s*3] * ox + waxSeed[s*3+1] * oy + waxSeed[s*3+2] * oz]);
+  }
+  cands.sort((a, b) => b[1] - a[1]);
+  const nChip = pRnd() < 0.45 ? 2 : 1;
+  for (let i = 0; i < Math.min(nChip, cands.length); i++) {
+    const s = cands[i][0];
+    if (dropChip) PEEL.chipGone[s] = 1; else waxSt[s*4] = 128;
+  }
+}
+
+function peelDetach(pl) {
+  if (pl < 0 || pl >= PEEL.total || PEEL.plateSt[pl] !== 1) return;
+  PEEL.plateSt[pl] = 2;
+  PEEL.peeled = Math.min(PEEL.total, PEEL.peeled + 1);
+  const o = pl * 3;
+  PEEL.fallVel[o]   = PEEL.normal[o] * 1.15 + PEEL.liftOff[o] * 1.4;
+  PEEL.fallVel[o+1] = 0.35;
+  PEEL.fallVel[o+2] = PEEL.normal[o+2] * 1.15 + PEEL.liftOff[o+2] * 1.4;
+  PEEL.fallSpin[pl] = 4.2;
+  peelLoosenNeighbor(pl, true);
+  for (const [, t] of touches) if (t.peelLifting === pl) t.peelLifting = -1;
+  sfx.crack(5, true);
+}
+
+function pickUnpeeledPlate(touch) {
+  if (touch.peelCand >= 0 && touch.peelCand < PEEL.total && PEEL.plateSt[touch.peelCand] === 0) return touch.peelCand;
+  // 若落点处果皮已剥掉，按外拉方向匹配该方向上尚未剥离的果皮瓣
+  const c = toyCentroid();
+  const dx = touch.anchor.x - touch.home.x, dz = touch.anchor.z - touch.home.z;
+  const sx = touch.lastScreen.x - touch.startScreen.x, sy = touch.lastScreen.y - touch.startScreen.y;
+  let ux = dx, uz = dz;
+  if (Math.hypot(ux, uz) < 0.04) { ux = sx; uz = sy; }
+  const ul = Math.hypot(ux, uz);
+  if (ul < 1e-4) return -1;
+  ux /= ul; uz /= ul;
+  // 同时也考虑锚点相对果心方位
+  const ax = touch.anchor.x - c.x, az = touch.anchor.z - c.z, al = Math.hypot(ax, az) || 1;
+  const dirX = ux * 0.7 + (ax / al) * 0.3, dirZ = uz * 0.7 + (az / al) * 0.3;
+  const dl = Math.hypot(dirX, dirZ) || 1;
+  let best = -1, bestDot = -2;
+  for (let pl = 0; pl < PEEL.total; pl++) {
+    if (PEEL.plateSt[pl] !== 0) continue;
+    const nx = PEEL.normal[pl*3], nz = PEEL.normal[pl*3+2], nl = Math.hypot(nx, nz) || 1;
+    const dot = (dirX / dl) * (nx / nl) + (dirZ / dl) * (nz / nl);
+    if (dot > bestDot) { bestDot = dot; best = pl; }
+  }
+  return bestDot > -0.25 ? best : -1;
+}
+
+function peelUpdate(dt) {
+  if (!PEEL.total || !SD) return;
+  const c = toyCentroid();
+  for (const [, t] of touches) {
+    if (t.tool !== 'pinch') continue;
+    const wPull = t.anchor.distanceTo(t.home);
+    const sPull = Math.hypot(t.lastScreen.x - t.startScreen.x, t.lastScreen.y - t.startScreen.y);
+    if (t.peelLifting < 0 && (wPull > 0.16 || sPull > 22)) {
+      const pl = pickUnpeeledPlate(t);
+      if (pl >= 0) {
+        t.peelLifting = pl;
+        PEEL.plateSt[pl] = 1;
+        const o = pl * 3, nx = PEEL.normal[o], ny = PEEL.normal[o+1], nz = PEEL.normal[o+2];
+        // 外翻旋转轴 = up × 果皮外法线
+        let ax = -nz, ay = 0, az = nx, al = Math.hypot(ax, az);
+        if (al < 1e-3) { ax = 1; az = 0; al = 1; }
+        PEEL.liftAx[o] = ax / al; PEEL.liftAx[o+1] = 0; PEEL.liftAx[o+2] = az / al;
+        peelLoosenNeighbor(pl, false);
+        sfx.crack(3, false);
+      }
+    }
+    if (t.peelLifting >= 0) {
+      const pl = t.peelLifting;
+      if (PEEL.plateSt[pl] !== 1) { t.peelLifting = -1; continue; }
+      const o = pl * 3;
+      const lx = t.anchor.x - t.home.x, ly = t.anchor.y - t.home.y, lz = t.anchor.z - t.home.z;
+      const pull = Math.max(wPull, sPull / 75);
+      PEEL.liftOff[o]   = (c.x - 0) + lx * 0.85 + PEEL.normal[o] * Math.min(0.34, pull * 0.42);
+      PEEL.liftOff[o+1] = (c.y - restCY) + ly * 0.85 + Math.min(0.28, pull * 0.32);
+      PEEL.liftOff[o+2] = (c.z - 0) + lz * 0.85 + PEEL.normal[o+2] * Math.min(0.34, pull * 0.42);
+      PEEL.liftAng[pl]  = Math.min(1.25, 0.25 + pull * 1.25);
+      if (wPull > 0.96 || sPull > 112) peelDetach(pl);
+    }
+  }
+  // 正在脱离下落的果皮大片：受重力翻滚下落，落出桌面下后消失
+  for (let pl = 0; pl < PEEL.total; pl++) {
+    if (PEEL.plateSt[pl] === 1) {
+      let heldByAny = false;
+      for (const [, t] of touches) if (t.peelLifting === pl) { heldByAny = true; break; }
+      if (!heldByAny) peelDetach(pl);
+    }
+    if (PEEL.plateSt[pl] === 2) {
+      const o = pl * 3;
+      PEEL.fallVel[o+1] -= 9.8 * dt;
+      PEEL.liftOff[o]   += PEEL.fallVel[o] * dt;
+      PEEL.liftOff[o+1] += PEEL.fallVel[o+1] * dt;
+      PEEL.liftOff[o+2] += PEEL.fallVel[o+2] * dt;
+      PEEL.liftAng[pl]  += PEEL.fallSpin[pl] * dt;
+      if (PEEL.center[o+1] + PEEL.liftOff[o+1] < -0.55) {
+        PEEL.plateSt[pl] = 3;
+        for (let s = 0; s < WAX.n; s++) if (shardPlate[s] === pl) waxSt[s*4] = 1;
+      }
+    }
+  }
+  shellUpdate();
+}
+
+function countFallenShards() {
+  if (!TOYS[toyName].wax) return { fallen: 0, total: 0 };
+  let fallen = 0;
+  const isPeel = !!TOYS[toyName].peelPlates;
+  for (let s = 0; s < WAX.n; s++) {
+    if (isPeel) {
+      if (PEEL.chipGone[s] || PEEL.plateSt[shardPlate[s]] >= 2) fallen++;
+    } else if (waxSt[s*4] === 1) {
+      fallen++;
+    }
+  }
+  return { fallen, total: WAX.n };
+}
+
+function fruitTick(dt) {
+  const now = performance.now();
+  // 1) 鼠标/触摸长按用力挤压葡萄 → 触发爆开（A5.12）
+  if (toyName === 'grape' && window.squishy?.canBurst?.()) {
+    let mouseDeep = false, mx = innerWidth / 2, my = innerHeight / 2;
+    for (const [, t] of touches) {
+      if (!t.hand && t.list.some(f => f.depth > f.maxDepth * 0.72)) {
+        mouseDeep = true; mx = t.lastScreen.x; my = t.lastScreen.y; break;
+      }
+    }
+    if (mouseDeep) {
+      BURST.mouseHold += dt;
+      if (BURST.mouseHold >= 0.35) { BURST.mouseHold = 0; window.squishy.burst({ vx: 0, vy: 0, clientX: mx, clientY: my }); }
+    } else {
+      BURST.mouseHold = 0;
+    }
+  } else {
+    BURST.mouseHold = 0;
+  }
+  // 2) 3.0 秒墙钟自动复原（A5.9）：爆开满 3s / 桃子撕开松手满 3s / 橘子剥完静置满 3s
+  if (BURST.active && now - BURST.at >= 3000) {
+    window.squishy.respawn();
+    return;
+  }
+  if (TORN.active) {
+    if (touches.size > 0) TORN.idleAt = 0;
+    else {
+      if (!TORN.idleAt) TORN.idleAt = now;
+      if (now - TORN.idleAt >= 2950) { window.squishy.respawn(); return; }
+    }
+  }
+  if (PEEL.total > 0 && PEEL.peeled >= PEEL.total && !BURST.active) {
+    if (touches.size > 0) PEEL.doneIdleAt = 0;
+    else {
+      if (!PEEL.doneIdleAt) PEEL.doneIdleAt = now;
+      if (now - PEEL.doneIdleAt >= 3000) { window.squishy.respawn(); return; }
+    }
+  }
+}
+
 function loadToy(name) {
   const toy = TOYS[name]; toyName = name;
+  const titleEl = document.getElementById('toyTitle');
+  if (titleEl) titleEl.textContent = toy.label || document.querySelector('.card[data-toy="' + name + '"]')?.dataset.name || name;
   sfx.kit = toy.soap ? 'soap' : toy.beads ? 'beads' : 'wax';
   for (const f of fingers) scene.remove(f.mesh);
   fingers.length = 0; touches.clear(); controls.enabled = true;
@@ -3103,12 +3520,25 @@ function loadToy(name) {
   shell.visible = !!toy.wax; shellDepth.visible = false; iceStick.visible = !!toy.stick; bag.visible = !!toy.bag; beadMesh.visible = !!toy.beads && !toy.bricks && !toy.bigBeads; brickMesh.visible = !!toy.bricks; BB.mesh.visible = !!toy.bigBeads; if (toy.beads) bear.visible = false; bubMesh.visible = glitMesh.visible = !!toy.fizz; pawMesh.visible = false; for (const g of FIZZ.models || []) g.visible = false; soapMesh.visible = crumbMesh.visible = !!toy.soap; if (toy.soap) bear.visible = false; for (const m of shardMeshes) m.visible = !!toy.fizz;
   { const L = toy.bagLook || [0.16, 0.14, 1]; bag.material.color.set(toy.bagColor || 0xffffff); Object.assign(bag.material, { opacity: L[0], roughness: L[1], clearcoat: L[2], envMapIntensity: L[3] || 1, clearcoatRoughness: L[3] ? 0.02 : 0.08 }); }      // 外面那层皮：不透明度 / 粗糙度 / 清漆
   if (toy.fluid) { fluidProfile('slime'); slimeReset(); applyFeel(); return; }
+  BURST.active = false; BURST.dir = null; BURST.screenDir = null; BURST.total = 0; BURST.events.length = 0; BURST.at = 0; BURST.mouseHold = 0;
+  TORN.active = false; TORN.at = 0; TORN.idleAt = 0;
+  ST.base = 0; ST.val = 1; ST.key = ''; ST.torn = 0;
+  JUICE.active = false; JUICE.seed = 701;
+  if (!toy.fluid && !toy.yolk) { SL.n = 0; pairN = 0; SL.tick = 0; sv.fill(0); bondJ.fill(-1); slimeGeo.setDrawRange(0, 0); slimeMesh.visible = false; }
   setRest(toy.shape);
+  if (QS.has('softness') && !softInitApplied) {
+    softOverride = true; softnessVal = Math.max(0, Math.min(100, +QS.get('softness') || 0)); softInitApplied = true;
+  } else if (toy.isFruit) {
+    softOverride = true; softnessVal = toy.defaultSoftness ?? 50;
+  } else {
+    softOverride = false; softnessVal = 50; softDepthScale = 1;
+  }
   knead.fill(0); geo.attributes.knead.needsUpdate = true; colDir.set(dirs); geo.attributes.colDir.needsUpdate = true;
   applyFeel();
-  toy.tex ??= [toy.face(false), toy.face(true)];      // 贴图第一次用到时才生成
+  toy.tex ??= [toy.face(false), toy.face(true)];      // 贴图第一次用到时才生成（A5.10 缓存防泄漏）
   faceU.faceA.value = toy.tex[0]; faceU.faceB.value = toy.tex[1]; faceU.faceMix.value = 0;
   if (toy.wax) waxReset();
+  peelReset();
   syncMesh();
   if (toy.beads) beadsUpdate();
   if (toy.fizz) { fizzReset(); fizzUpdate(0); }
@@ -3272,8 +3702,16 @@ function toyCentroid() {
   return { x, y, z };
 }
 function enterToyByName(name) {
-  const el = document.querySelector('.card[data-toy="' + name + '"]') || { dataset: { toy: name, name } };
+  const label = TOYS[name]?.label || name;
+  const el = document.querySelector('.card[data-toy="' + name + '"]') || { dataset: { toy: name, name: label } };
   enterToy(el);
+}
+function rayPlaneY(px, py, yPlane) {
+  setRay({ clientX: px, clientY: py });
+  const ray = raycaster.ray;
+  if (Math.abs(ray.direction.y) < 1e-4) return null;
+  const k = (yPlane - ray.origin.y) / ray.direction.y;
+  return k > 0 ? new THREE.Vector3(ray.origin.x + ray.direction.x * k, yPlane, ray.origin.z + ray.direction.z * k) : null;
 }
 let readyRes; const readyP = new Promise(r => readyRes = r);
 window.squishy = {
@@ -3300,7 +3738,108 @@ window.squishy = {
                  anchor: { x: t.anchor.x, y: t.anchor.y, z: t.anchor.z }, anchorRest: { x: t.home.x, y: t.home.y, z: t.home.z },
                  screen: { x: r.left + (_v3.x + 1) / 2 * r.width, y: r.top + (1 - _v3.y) / 2 * r.height } });
     }
-    return { touches: out, maxPress, centroid: toyCentroid(), stretch: ST.val, tornCount: ST.torn, guardCount, deform: deformMax(), toy: toyName, mode: this.mode, shape: { extent: shapeExtent() }, zoom: camera.zoom };
+    const sh = countFallenShards();
+    const pCount = (TOYS[toyName].fluid || TOYS[toyName].yolk || JUICE.active) ? SL.n : 0;
+    return {
+      name: toyName, toy: toyName, maxPress, stretch: ST.val,
+      softness: Math.round(softnessVal),
+      peeled: PEEL.peeled, peelTotal: PEEL.total,
+      fallenShards: sh.fallen, totalShards: sh.total,
+      burst: BURST.active,
+      burstDir: BURST.dir ? { ...BURST.dir } : null,
+      burstScreenDir: BURST.screenDir ? { ...BURST.screenDir } : null,
+      burstTotal: BURST.total,
+      burstEvents: BURST.events.map(e => ({ ...e })),
+      torn: TORN.active, tornCount: ST.torn,
+      particleCount: pCount,
+      guardCount, deform: deformMax(),
+      touches: out, centroid: toyCentroid(), shape: { extent: shapeExtent() }, zoom: camera.zoom, mode: this.mode,
+    };
+  },
+  setSoftness(val) { softOverride = true; return applySoftness(val); },
+  getSoftness() { return Math.round(softnessVal); },
+  canBurst() {
+    const toy = TOYS[toyName];
+    if (!toy || !toy.isFruit || BURST.active) return false;
+    if (toy.burstMode === 'always') return true;
+    if (toy.burstMode === 'afterPeel') return PEEL.total > 0 && PEEL.peeled >= PEEL.total;
+    return false;
+  },
+  burst({ vx = 0, vy = 0, clientX, clientY } = {}) {
+    if (!this.canBurst()) return false;
+    const toy = TOYS[toyName], c = toyCentroid(), r = canvas.getBoundingClientRect();
+    _v3.set(c.x, c.y, c.z).project(camera);
+    const scx = r.left + (_v3.x + 1) / 2 * r.width, scy = r.top + (1 - _v3.y) / 2 * r.height;
+    const spd = Math.hypot(vx, vy);
+    let dVec = null;
+    if (spd >= 0.08) {
+      const ux = vx / spd, uy = vy / spd;
+      const p0 = rayPlaneY(scx, scy, c.y), p1 = rayPlaneY(scx + ux * 90, scy + uy * 90, c.y);
+      if (p0 && p1) dVec = p1.sub(p0).normalize();
+    }
+    if (!dVec) {
+      if (clientX != null && clientY != null) {
+        const pg = rayPlaneY(clientX, clientY, c.y);
+        if (pg && Math.hypot(pg.x - c.x, pg.z - c.z) > 0.04) dVec = new THREE.Vector3(c.x - pg.x, 0.16, c.z - pg.z).normalize();
+      }
+      if (!dVec) dVec = new THREE.Vector3(0.42, 0.22, 0.88).normalize();
+    }
+    _v3.set(c.x + dVec.x * 0.5, c.y + dVec.y * 0.5, c.z + dVec.z * 0.5).project(camera);
+    const sx1 = r.left + (_v3.x + 1) / 2 * r.width, sy1 = r.top + (1 - _v3.y) / 2 * r.height;
+    const sl = Math.hypot(sx1 - scx, sy1 - scy) || 1;
+    const sDir = { x: (sx1 - scx) / sl, y: (sy1 - scy) / sl };
+
+    BURST.active = true;
+    BURST.dir = { x: dVec.x, y: dVec.y, z: dVec.z };
+    BURST.screenDir = sDir;
+    BURST.total++;
+    BURST.at = performance.now();
+    BURST.events.push({ t: BURST.at, dir: { ...BURST.dir }, screenDir: { ...sDir }, handVel: { vx, vy } });
+
+    // 视觉破皮 + 压扁 + 爆浆粒子锥形喷溅
+    volScale = 0.50;
+    const hDir = new THREE.Vector3(dVec.x, Math.max(0.15, dVec.y + 0.25), dVec.z).normalize();
+    faceU.holes.value[0].set(hDir.x, hDir.y, hDir.z, Math.cos(0.40));
+    stainAroundDir(hDir.x, hDir.y, hDir.z, Math.cos(0.95), toy.juice?.stain || [0.5, 0.05, 0.35]);
+    if (toy.wax && !toy.peelPlates) {
+      for (let k = 0; k < WAX.n; k++) {
+        const dot = waxSeed[k*3] * hDir.x + waxSeed[k*3+1] * hDir.y + waxSeed[k*3+2] * hDir.z;
+        waxSt[k*4] = dot > 0.22 ? 1 : 128;      // 爆口处果皮崩飞露出果肉，周围裂成几大片挂在边缘
+      }
+      shellUpdate();
+    } else if (toy.wax && toy.peelPlates) {
+      for (let pl = 0; pl < PEEL.total; pl++) PEEL.plateSt[pl] = 3;
+      for (let k = 0; k < WAX.n; k++) waxSt[k*4] = 1;
+      shellUpdate();
+    }
+    spawnJuiceSplash({ x: c.x + dVec.x * 0.22, y: Math.max(0.18, c.y), z: c.z + dVec.z * 0.22 }, dVec, 60, toy.juice, 0.49, false);
+    syncMesh();
+    sfx.crack(8, true); sfx.slimePress();
+    return true;
+  },
+  respawn() {
+    const toy = TOYS[toyName];
+    if (!toy) return false;
+    for (const id of [...touches.keys()]) onUp({ pointerId: id });
+    BURST.active = false; BURST.dir = null; BURST.screenDir = null; BURST.at = 0; BURST.mouseHold = 0;
+    TORN.active = false; TORN.at = 0; TORN.idleAt = 0;
+    ST.base = 0; ST.val = 1; ST.key = '';
+    JUICE.active = false;
+    if (!toy.fluid && !toy.yolk) {
+      SL.n = 0; pairN = 0; SL.tick = 0; sv.fill(0); bondJ.fill(-1); slimeAcc = 0;
+      slimeGeo.setDrawRange(0, 0); slimeMesh.visible = false;
+    }
+    yolkClear();
+    if (toy.fluid) { fluidProfile('slime'); slimeReset(); applyFeel(); return true; }
+    setRest(toy.shape);
+    knead.fill(0); geo.attributes.knead.needsUpdate = true; colDir.set(dirs); geo.attributes.colDir.needsUpdate = true;
+    applyFeel();
+    faceU.faceMix.value = 0;
+    if (toy.wax) waxReset();
+    peelReset();
+    syncMesh();
+    if (toy.yolk) yolkReset();
+    return true;
   },
   placeAt(x, y) {      // 把玩具中心移到屏幕 (x,y)：平移相机（物理不动），在玩具质心所在的水平面上算偏移
     const c = toyCentroid(); setRay({ clientX: x, clientY: y });
@@ -3342,13 +3881,29 @@ frameCbs.push(dt => {      // fitSpan 的回复：没有手触点时，镜头慢
   const z = camera.zoom + (1 - camera.zoom) * (1 - Math.exp(-3 * Math.min(0.1, dt * 4)));
   setZoomKeep(Math.abs(z - 1) < 0.005 ? 1 : z);
 });
-if (HAND) {
-  let want = QS.get('toy') || 'crisp';
-  if (!TOYS[want]) { console.warn('?toy=' + want + ' 还没有，先用 crisp'); want = 'crisp'; }
-  enterToyByName(want);
+// 内置最小水果兜底（若 src/fruits/index.js 尚未加载时防报错；随后会被 registerFruits 正式覆盖）
+for (const [k, lb, sf, bm] of [['grape', '葡萄', 68, 'always'], ['peach', '桃子', 92, 'never'], ['orange', '橘子', 45, 'afterPeel']]) {
+  TOYS[k] ??= { isFruit: true, label: lb, shape: crispShape, face: makeClayTex, defaultSoftness: sf, burstMode: bm };
 }
-{ const done = () => readyRes(true); if (HAND) { let n = 0; const w = () => (++n > 2 ? done() : requestAnimationFrame(w)); requestAnimationFrame(w); } else done(); }
-if (HAND) import('./src/input.js').catch(err => console.warn('src/input.js 未能加载：', err && err.message));
+(async () => {
+  try {
+    const fm = await import('./src/fruits/index.js');
+    fm.registerFruits?.({ THREE, TOYS, waxCustom });
+  } catch (err) {
+    console.warn('src/fruits/index.js 未能加载，使用内置兜底：', err && err.message);
+  }
+  if (HAND) {
+    let want = QS.get('toy') || 'grape';
+    if (!TOYS[want]) { console.warn('?toy=' + want + ' 未知，回退 grape'); want = 'grape'; }
+    enterToyByName(want);
+    import('./src/input.js').catch(err => console.warn('src/input.js 未能加载：', err && err.message));
+    let n = 0;
+    const w = () => (++n > 2 ? readyRes(true) : requestAnimationFrame(w));
+    requestAnimationFrame(w);
+  } else {
+    readyRes(true);
+  }
+})();
 
 window.__nie = { SO, NSO, FIZZ, get volScale() { return volScale; }, stain, knead, colDir, camera, controls, press, q, pos, vel, fingers, get activity() { return activity; }, N, substep, volumeAndGrad, get V0() { return V0; }, loadToy, advance, sfx, waxSt, WAX, shell, YOLK, SL, MCG, sp, sv, slimeStep, slimeSurface, slimeMesh, bondJ, get pairN() { return pairN; } };
 </script>
