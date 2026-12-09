@@ -62,6 +62,7 @@ async function main() {
       dbg.append(c, t); document.body.appendChild(dbg); dbg._c = c; dbg._t = t;
     }
 
+    const lastPos = new Map();
     const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
     const onFrame = (frame) => {
       const evs = engine.feed(frame);
@@ -71,9 +72,22 @@ async function main() {
       if (frame.trackMs != null) state.trackMs = frame.trackMs;
       for (const ev of evs) {
         state.events.push(ev);
-        if (params.get('autoplace') === '1' && (ev.type === 'pinchstart' || (ev.type === 'grabstart' && !ev.from))
-          && ![...bridge.active.values()].some((a) => a.hit)) {
-          const s = toScreen(ev.x, ev.y); squishy.placeAt(s.x, s.y); // 每次新抓取（无其他活动触点）都把玩具移到抓取点
+        const isStart = ev.type === 'pinchstart' || (ev.type === 'grabstart' && !ev.from);
+        if ((ev.type.endsWith('move') || isStart) && ev.handId != null) lastPos.set(ev.handId, { x: ev.x, y: ev.y });
+        if (params.get('autoplace') === '1' && isStart) {
+          // 单手：玩具移到抓取点。双手：第二只手抓取时玩具移到两手中点（只移动一次，不再 down/up 抖动），
+          // 并（若 squishy 提供 fitSpan）按两手间距放大，保证两手都碰得到。
+          const others = [...bridge.active.entries()].filter(([id, a]) => a.hit && id !== 'hand:' + ev.handId);
+          const me = toScreen(ev.x, ev.y);
+          if (!others.length) squishy.placeAt(me.x, me.y);
+          else {
+            const o = lastPos.get(Number(others[0][0].slice(5)));
+            if (o) {
+              const os = toScreen(o.x, o.y);
+              squishy.placeAt((me.x + os.x) / 2, (me.y + os.y) / 2);
+              squishy.fitSpan?.(Math.hypot(me.x - os.x, me.y - os.y));
+            }
+          }
         }
         bridge.handle(ev);
       }

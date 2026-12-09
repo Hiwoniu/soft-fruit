@@ -12,7 +12,7 @@
 | 6 | `coarse` 之后 | 新增 `QS/HAND/AR` 常量、`handDrag` 标志、给 body 加 class | 区分手输入模式 |
 | 7 | 托盘创建后 | AR 模式 `plate.visible=false` | 玩具叠在视频上 |
 | 8 | `substep` 三处 `feel.fixed`（质心复位、塑性质心）+ `waxUpdate` 中一处 | 改为 `feel.fixed && !handDrag`；锚点弹簧在 `handDrag` 时为 0 | 手抓住时整团可被拖走（原版黏土固定在原地）；松手后恢复原行为 |
-| 9 | `substep` 5.5 抓握 | 手触点：抓住阈值 0.85→0.55，力度降到 0.35 以下放开 `held` | 手的力度会连续变化，需要可松开 |
+| 9 | `substep` 5.5 抓握 | 手触点：抓住阈值 0.85→0.4（阶段4复核后由0.55下调），力度降到 0.2 以下放开；手触点深度逼近速率×1.5 `held` | 手的力度会连续变化，需要可松开 |
 | 10 | `syncMesh` | 计算并保存 `maxPress`（press 属性最大值） | `squishy.state().maxPress` |
 | 11 | OrbitControls 创建处 | 手模式关闭旋转/缩放/平移/阻尼、minPolarAngle=0；新增 `handCam()` 固定俯视相机 | 固定相机 |
 | 12 | `onDown` | 触点增加 `hand/force/tool` 字段；手触点不设 `touch.fixed`；手 grab 的 reach=cfg.reach；新增 `grab` 分支（`buildGrab`）；pinch 分支记 `touch.n` | 手控制、可拖动、握工具 |
@@ -22,3 +22,8 @@
 | 16 | `homeCam / enterToy` | 手模式调用 `handCam()`，跳过原版镜头微调和操作提示；`makeThumbs` 在手模式不执行 | 固定相机、直接进玩具 |
 | 17 | 文件末尾 | 新增 `window.squishy`（ready/down/move/up/setForce/switchTool/state/placeAt/onFrame/loadToy/perf/errors/mode）；手模式直接进玩具（?toy，缺省 crisp）；动态 `import('./src/input.js')`（失败只 warn） | 阶段 3 接口 |
 | 18 | `handCam` / `body.hand` / `resize` | 竖屏相机距离按水平视场算（托盘不被裁）；桌面背景改木纹 CSS 渐变 | 复核瑕疵 |
+| 19 | `TOOLS.pinch/grab` | 新增 `handReach: 2.2`；`onDown/switchHandTool` 手触点 reach 用 handReach（鼠标仍 0.9）；grab 原 `reach` 键改名 handReach | 双手拉扯能把肉拉长一截 |
+| 20 | `substep` 步骤 6 | 手触点存在时（`handActive`）顶点速度夹紧到 40，NaN/Infinity 速度清零 | 双手拉扯防爆 |
+| 21 | `advance` 末尾 + 新增 `guardVertices/updateStretch/heldCenter/ST` | 每帧：顶点出现 NaN/越界(|x|>30)回滚到上一帧好状态（`guardCount`）；计算 stretch（两个手触点被攥住的顶点中心距 / 两者都攥住那一刻的距离，无则 1）；拉断开关 | A4 |
+| 22 | `squishy` | 新增 `setTear({enabled,threshold,onTear})`、`vertexFinite()`；`state()` 增 `stretch/tornCount/guardCount/deform`，touches 增 `anchorRest` | A4 |
+| 23 | `squishy` | 新增 `fitSpan(px)`（相机 zoom 1~2，保持玩具屏幕位置；手松开 1.5s 后缓回）、`state().shape.extent`（包围盒对角线/原形）、`state().zoom` | 双手相距远时两手都够得着玩具；A4.3 判回原形 |

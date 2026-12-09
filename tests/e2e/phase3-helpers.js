@@ -21,6 +21,10 @@ const HOOK = () => {
   const iv = setInterval(() => {
     if (window.squishy && window.squishy.onFrame && window.__fruitTest) {
       clearInterval(iv);
+      if (window.__qaTearCfg && window.squishy.setTear) {
+        window.__qaTear = { calls: [] };
+        window.squishy.setTear({ enabled: true, threshold: window.__qaTearCfg.threshold, onTear: (info) => window.__qaTear.calls.push(JSON.parse(JSON.stringify(info || {}))) });
+      }
       window.squishy.onFrame(() => {
         try {
           const st = window.squishy.state();
@@ -29,6 +33,11 @@ const HOOK = () => {
             fi: window.__fruitTest.frameIndex(),
             nev: window.__fruitTest.events().length,
             maxPress: st.maxPress,
+            stretch: st.stretch,
+            tornCount: st.tornCount,
+            extent: st.shape ? st.shape.extent : undefined,
+            deform: st.deform,
+            finite: window.squishy.vertexFinite ? window.squishy.vertexFinite() : undefined,
             centroid: st.centroid,
             touches: JSON.parse(JSON.stringify(st.touches || [])),
           });
@@ -50,6 +59,7 @@ export function collectErrors(page) {
 // 打开回放页。opts: {fixture, toy, speed, autoplace, debug, facing, extra}
 export async function openReplay(page, opts = {}) {
   const { fixture = 'V03', toy = 'cake', speed = 1, autoplace = true, debug = false, facing = null, extra = '', hook = true } = opts;
+  if (opts.tear) await page.addInitScript((th) => { window.__qaTearCfg = { threshold: th }; }, opts.tear);
   if (hook) await page.addInitScript(HOOK);
   const q = new URLSearchParams({ input: 'landmarks', src: `fixtures/landmarks/${fixture}.json`, test: '1', toy, speed: String(speed) });
   if (autoplace) q.set('autoplace', '1');

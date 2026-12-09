@@ -235,10 +235,10 @@ const TOOLS = {
   // rate = 按下去的速度（越小阻力感越强）；grip = 指尖对表皮的抓力（1 = 捏住后能拎着肉拉扯）
   poke:  { r: 0.17, maxDepth: 0.95, floor: 0.08, rate: 9,   grip: 0 },   // 单指，垂直于表面戳进去
   pinch: { r: 0.18, maxDepth: 1.00, floor: 0.06, rate: 4.5, grip: 1,     // 同一只手的两根手指呈 ∧ 形夹住一块肉
-           spread: 0.66, sink: 0.52, hand: 1.9 },
+           spread: 0.66, sink: 0.52, hand: 1.9, handReach: 2.2 },   // handReach：[手输入补丁] 手控制时的最大拉开距离（鼠标仍是 0.9）
   palm:  { r: 1.75, keep: 0.45, floor: 0, rate: 1.8, grip: 0, plate: true },   // 平板从上往下压，越压越吃力
   // [手输入补丁] 握：抓住点四周 5 根虚拟手指，向中心合拢（合拢程度 = 深度，由 force 控制），把整团肉攥住；参数仿 pinch
-  grab:  { r: 0.17, maxDepth: 1.00, floor: 0.06, rate: 4.5, grip: 1, spread: 0.95, sink: 0.46, hand: 1.9, fingers: 5, reach: 1.7 },
+  grab:  { r: 0.17, maxDepth: 1.00, floor: 0.06, rate: 4.5, grip: 1, spread: 0.95, sink: 0.46, hand: 1.9, fingers: 5, handReach: 2.2 },
 };
 const SUBSTEPS = 6, GRAVITY = 6, K_ANCHOR = 150, FINGER_SPEED = 9;
 const coarse = matchMedia('(pointer: coarse)').matches;
@@ -247,7 +247,7 @@ const QS = new URLSearchParams(location.search);
 const HAND = ['input', 'toy', 'test', 'facing'].some(k => QS.has(k));
 const AR = HAND && QS.get('facing') === 'environment';
 if (HAND) document.body.classList.add('hand', ...(AR ? ['ar'] : []));
-let handDrag = false;            // 有手控制的触点正抓着肉：此时整团可以被拖走（黏土原本“坐在原地”）
+let handDrag = false, handActive = false;            // 有手控制的触点正抓着肉：此时整团可以被拖走（黏土原本“坐在原地”）
 let feel = FEELS.bouncy, feelName = 'bouncy', toyName = 'cake', tool = 'poke';
 
 /* ───────────────────────── 渲染基础 ───────────────────────── */
@@ -531,8 +531,8 @@ function substep(h) {
     const f = fingers[k];
     if (!f.grip) continue;
     const c = f.c;
-    if (f.held && f.touch.hand && f.depth < f.maxDepth * 0.35) f.held = null;      // [手输入补丁] 手松开力度 → 放开抓住的皮
-    if (!f.held && f.depth > f.maxDepth * (f.touch.hand ? 0.55 : 0.85)) {
+    if (f.held && f.touch.hand && f.depth < f.maxDepth * 0.2) f.held = null;      // [手输入补丁] 手松开力度 → 放开抓住的皮
+    if (!f.held && f.depth > f.maxDepth * (f.touch.hand ? 0.4 : 0.85)) {
       const idx = [], off = [], rr = f.r * f.r * 0.8;
       for (let i = 0; i < n3; i += 3) {
         const dx = pos[i] - c.x, dy = pos[i+1] - c.y, dz = pos[i+2] - c.z;
@@ -557,6 +557,7 @@ function substep(h) {
   const ih = 1 / h;
   for (let i = 0; i < n3; i += 3) {
     vel[i] = (pos[i] - prev[i]) * ih; vel[i+1] = (pos[i+1] - prev[i+1]) * ih; vel[i+2] = (pos[i+2] - prev[i+2]) * ih;
+    if (handActive) { const v2 = vel[i]*vel[i] + vel[i+1]*vel[i+1] + vel[i+2]*vel[i+2]; if (!(v2 < 1600)) { const k = v2 > 0 && isFinite(v2) ? 40 / Math.sqrt(v2) : 0; vel[i] *= k; vel[i+1] *= k; vel[i+2] *= k; } }      // [手输入补丁] 双手拉扯防爆：速度夹紧
     vx += vel[i]; vy += vel[i+1]; vz += vel[i+2];
   }
   vx /= N; vy /= N; vz /= N;
@@ -888,7 +889,7 @@ function switchHandTool(touch, name) {
     s.normalize();
     for (const sg of [1, -1]) makeFinger(touch, zero, s.clone().multiplyScalar(-sg), cfg, cfg.maxDepth, { sg, s, n });
   }
-  touch.reach = touch.hand && cfg.reach ? cfg.reach : 0.9;
+  touch.reach = touch.hand && cfg.handReach ? cfg.handReach : 0.9;
   for (const f of touch.list) { f.depth = d * f.maxDepth; aim(f); }
   return true;
 }
@@ -904,7 +905,7 @@ function onDown(e) {
   const sz = TOYS[toyName].size;
   if (TOYS[toyName].pressK) cfg = { ...cfg, rate: cfg.rate * TOYS[toyName].pressK };      // 硬一点的捏捏：手指按进去更慢、更吃力
   if (sz) { cfg = { ...cfg }; for (const k of ['r', 'maxDepth', 'floor', 'spread', 'sink', 'hand']) if (cfg[k]) cfg[k] *= sz; }      // 小一号的捏捏：手指也跟着小一号
-  const touch = { t0: hit.distance, anchor: hit.point.clone(), home: hit.point.clone(), reach: cfg.grip ? (fluid ? 2.2 : (e.hand && cfg.reach) || 0.9) : 99, list: [],
+  const touch = { t0: hit.distance, anchor: hit.point.clone(), home: hit.point.clone(), reach: cfg.grip ? (fluid ? 2.2 : (e.hand && cfg.handReach) || 0.9) : 99, list: [],
                   hand: !!e.hand, force: 0, tool };      // [手输入补丁] hand：由手控制（深度由 force 决定、不设 fixed）
   touches.set(e.pointerId, touch);
   const zero = new THREE.Vector3();
@@ -1192,12 +1193,44 @@ function frame(now) {
   for (const fn of frameCbs) { try { fn(dt); } catch (err) { console.error(err); } }      // [手输入补丁] squishy.onFrame
   requestAnimationFrame(frame);
 }
+/* [手输入补丁] 双手：拉伸度 / 拉断 / 防爆 */
+const goodPos = new Float32Array(N * 3), goodVel = new Float32Array(N * 3); let goodOK = false, guardCount = 0;
+function guardVertices() {      // 每帧检查：出现 NaN/过大坐标就回滚到上一帧的好状态
+  let bad = false;
+  for (let i = 0; i < N * 3; i++) { const v = pos[i]; if (!(v > -30 && v < 30)) { bad = true; break; } }
+  if (bad && goodOK) { pos.set(goodPos); vel.fill(0); prev.set(goodPos); guardCount++; }
+  else if (!bad) { goodPos.set(pos); goodVel.set(vel); goodOK = true; }
+}
+const ST = { base: 0, val: 1, key: '', torn: 0, tear: { enabled: false, threshold: 1.8, onTear: null } };
+function heldCenter(t) {
+  let x = 0, y = 0, z = 0, n = 0;
+  if (TOYS[toyName].fluid) return t.list.some(f => f.held) ? { x: t.anchor.x, y: t.anchor.y, z: t.anchor.z } : null;
+  for (const f of t.list) if (f.held) for (const i of f.held.idx) { x += pos[i]; y += pos[i+1]; z += pos[i+2]; n++; }
+  if (n) return { x: x / n, y: y / n, z: z / n };
+  return t.list.some(f => f.held) ? { x: t.anchor.x, y: t.anchor.y, z: t.anchor.z } : null;      // 抓住了但指尖下没取到顶点：退而用锚点
+}
+function updateStretch() {
+  const hs = [];
+  for (const [id, t] of touches) if (t.hand) hs.push([id, t]);
+  const reset = () => { ST.base = 0; ST.val = 1; ST.key = ''; };
+  if (hs.length < 2) return reset();
+  const a = hs[0], b = hs[1], pa = heldCenter(a[1]), pb = heldCenter(b[1]);
+  if (!pa || !pb) return reset();
+  const key = a[0] + '|' + b[0], d = Math.hypot(pa.x - pb.x, pa.y - pb.y, pa.z - pb.z);
+  if (key !== ST.key || !ST.base) { ST.key = key; ST.base = Math.max(d, 0.05); ST.val = 1; return; }
+  ST.val = d / ST.base;
+  if (ST.tear.enabled && ST.val > ST.tear.threshold) {
+    const mid = { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2, z: (pa.z + pb.z) / 2 }, st = ST.val;
+    onUp({ pointerId: b[0] }); ST.torn++; reset();
+    try { ST.tear.onTear && ST.tear.onTear({ stretch: st, point: mid }); } catch (err) { console.error(err); }
+  }
+}
 function advance(dt) {
   if (dt > 0) {
     let deepest = 0;
-    handDrag = fingers.some(f => f.touch.hand && f.held);
+    handDrag = fingers.some(f => f.touch.hand && f.held); handActive = fingers.some(f => f.touch.hand);
     for (const f of fingers) {          // 按得越久陷得越深
-      f.depth += ((f.touch.hand ? f.touch.force * f.maxDepth : f.maxDepth) - f.depth) * (1 - Math.exp(-f.rate * dt));      // [手输入补丁] 手：目标深度 = force×maxDepth
+      f.depth += ((f.touch.hand ? f.touch.force * f.maxDepth : f.maxDepth) - f.depth) * (1 - Math.exp(-f.rate * (f.touch.hand ? 1.5 : 1) * dt));      // [手输入补丁] 手：目标深度 = force×maxDepth
       aim(f);
       if (f.depth > deepest) deepest = f.depth;
     }
@@ -1220,6 +1253,8 @@ function advance(dt) {
       if (TOYS[toyName].yolk) yolkUpdate(dt);
     }
     for (const f of fingers) f.mesh.position.copy(f.c);
+    if (!TOYS[toyName].fluid) guardVertices();
+    updateStretch();
     const snd = TOYS[toyName].sound;
     if (TOYS[toyName].fluid || snd === 'gel') sfx.slimeMove(activity, dt, fingers.some(f => f.depth < f.maxDepth * 0.97));       // 胶感：按进去不响，抬手、回弹的时候咕叽
     else if (snd === 'crisp') { sfx.update(0); sfx.crunch(activity * 5 + (fingers.some(f => f.depth < f.maxDepth * 0.985) ? 0.85 : 0), dt); }      // 手指还在往里走的时候，珠子一直在互相挤                                                     // 酥脆：珠子被挤开的一串细碎的“咔”
@@ -3206,6 +3241,29 @@ window.__loaded = true;
 /* ───────────────────────── [手输入补丁] window.squishy：手输入接口（见 reports/phase-3/CONTRACT.md） ───────────────────────── */
 const _v3 = new THREE.Vector3();
 const fakeEv = (id, x, y) => ({ pointerId: id, clientX: x, clientY: y, button: 0, hand: true });
+function deformMax() {      // 相对最初形状（q0）的最大位移：松手后应回到 ~0（黏土塑性除外）
+  if (TOYS[toyName].fluid) return 0;
+  const c = toyCentroid(); let m = 0;
+  for (let i = 0; i < N * 3; i += 3) { const d = Math.hypot(pos[i] - c.x - q0[i], pos[i+1] - c.y - q0[i+1], pos[i+2] - c.z - q0[i+2]); if (d > m) m = d; }
+  return m;
+}
+function shapeExtent() {      // 当前包围盒对角线 / 最初形状包围盒对角线
+  if (TOYS[toyName].fluid) return 1;
+  let a = [1e9, 1e9, 1e9, -1e9, -1e9, -1e9], b = a.slice();
+  for (let i = 0; i < N * 3; i += 3) for (let k = 0; k < 3; k++) {
+    const v = pos[i+k], r = q0[i+k];
+    if (v < a[k]) a[k] = v; if (v > a[k+3]) a[k+3] = v; if (r < b[k]) b[k] = r; if (r > b[k+3]) b[k+3] = r;
+  }
+  const d = x => Math.hypot(x[3] - x[0], x[4] - x[1], x[5] - x[2]);
+  return d(a) / (d(b) || 1);
+}
+// 把相机放大/缩回，同时保持玩具质心在屏幕上的位置不动
+function setZoomKeep(z) {
+  const c = toyCentroid(); _v3.set(c.x, c.y, c.z).project(camera);
+  const r = canvas.getBoundingClientRect(), sx = r.left + (_v3.x + 1) / 2 * r.width, sy = r.top + (1 - _v3.y) / 2 * r.height;
+  camera.zoom = z; camera.updateProjectionMatrix(); window.squishy.placeAt(sx, sy);
+}
+let zoomIdle = 0;
 function toyCentroid() {
   const A = TOYS[toyName].fluid ? sp : pos, n = TOYS[toyName].fluid ? SL.n : N;
   let x = 0, y = 0, z = 0;
@@ -3239,10 +3297,10 @@ window.squishy = {
       _v3.copy(t.anchor).project(camera);
       const L = t.list, depth = L.length ? L.reduce((m, f) => m + f.depth / f.maxDepth, 0) / L.length : 0;
       out.push({ id, tool: t.tool, fingers: L.length, depth, force: t.force, held: L.some(f => f.held),
-                 anchor: { x: t.anchor.x, y: t.anchor.y, z: t.anchor.z },
+                 anchor: { x: t.anchor.x, y: t.anchor.y, z: t.anchor.z }, anchorRest: { x: t.home.x, y: t.home.y, z: t.home.z },
                  screen: { x: r.left + (_v3.x + 1) / 2 * r.width, y: r.top + (1 - _v3.y) / 2 * r.height } });
     }
-    return { touches: out, maxPress, centroid: toyCentroid(), stretch: 0, toy: toyName, mode: this.mode };
+    return { touches: out, maxPress, centroid: toyCentroid(), stretch: ST.val, tornCount: ST.torn, guardCount, deform: deformMax(), toy: toyName, mode: this.mode, shape: { extent: shapeExtent() }, zoom: camera.zoom };
   },
   placeAt(x, y) {      // 把玩具中心移到屏幕 (x,y)：平移相机（物理不动），在玩具质心所在的水平面上算偏移
     const c = toyCentroid(); setRay({ clientX: x, clientY: y });
@@ -3258,10 +3316,32 @@ window.squishy = {
     if (!playing) enterToyByName(name); else { loadToy(name); if (HAND) handCam(); }
     return true;
   },
+  fitSpan(px) {      // 双手相距 px（屏幕像素）时放大镜头，让玩具屏幕直径≈max(原尺寸, 0.9*px)，最多 2 倍；手都松开 1.5s 后慢慢缩回
+    if (!HAND || !(px > 0)) return false;
+    const c = toyCentroid(), R = 1.0;
+    camera.zoom = 1; camera.updateProjectionMatrix();
+    _v3.set(c.x - R, c.y, c.z).project(camera); const x0 = (_v3.x + 1) / 2 * innerWidth;
+    _v3.set(c.x + R, c.y, c.z).project(camera); const x1 = (_v3.x + 1) / 2 * innerWidth;
+    const px0 = Math.abs(x1 - x0), z = Math.max(1, Math.min(2, 0.9 * px / px0));
+    setZoomKeep(Math.max(z, 1)); zoomIdle = 0; return camera.zoom;
+  },
+  setTear(o = {}) { Object.assign(ST.tear, o); return { ...ST.tear }; },
+  vertexFinite() {      // 所有顶点坐标有限且没飞出画面（|坐标|<12）
+    const A = TOYS[toyName].fluid ? sp : pos, n = (TOYS[toyName].fluid ? SL.n : N) * 3;
+    for (let i = 0; i < n; i++) { const v = A[i]; if (!(v > -12 && v < 12)) return false; }
+    return true;
+  },
   perf() { return PERF.avg(); },
   errors() { return window.__pageErrors.slice(); },
   get frames() { return window.__frameN || 0; },
 };
+frameCbs.push(dt => {      // fitSpan 的回复：没有手触点时，镜头慢慢缩回 1 倍
+  if (camera.zoom === 1) return;
+  if (fingers.some(f => f.touch.hand)) { zoomIdle = 0; return; }
+  const now = performance.now(); if (!zoomIdle) zoomIdle = now; if (now - zoomIdle < 1500) return;      // 用墙钟时间（dt 在慢机器上被封顶）
+  const z = camera.zoom + (1 - camera.zoom) * (1 - Math.exp(-3 * Math.min(0.1, dt * 4)));
+  setZoomKeep(Math.abs(z - 1) < 0.005 ? 1 : z);
+});
 if (HAND) {
   let want = QS.get('toy') || 'crisp';
   if (!TOYS[want]) { console.warn('?toy=' + want + ' 还没有，先用 crisp'); want = 'crisp'; }

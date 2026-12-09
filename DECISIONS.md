@@ -29,3 +29,8 @@
 2026-12-10|gestures：pinch force 映射改为 ratio 0.65→0.2 占0.85、curl 0→0.3 占0.15|真实捏 ratio 多在 0.15~0.55，计划原映射(0.25→0.05)force 恒≈0，后续按压无力度|src/hand/gesture-config.js
 2026-12-10|qa：阶段3 测试玩具用 cake；A3.5 取松手后 2s 窗口内 maxPress 最小值<0.05；A3.4 轴对应取最优 4 选 1|crisp force=1 时 maxPress 仅0.35；回放中抓取间隔常<2s|tests/e2e/phase3-*.spec.js
 2026-12-10|qa：A3.5 改为松手满2s读数(1.9-2.1s均值) ≤ max(0.05, 静置基线+0.02)，另加直接API严格用例|cake 静置基线自身≈0.054>0.05；回放里抓取间隔<2.1s的松手无法读恰好2s|tests/e2e/phase3-grab.spec.js
+2026-12-10 | stretch = 两个手触点各自被攥住(held)顶点的中心点距离 / 两者都攥住那一刻的距离；任一触点松手或未攥住 → 1；拉断开启且 stretch>threshold 时强制 up 后到的触点、tornCount+1、回调 onTear({stretch,point}) | 度量“玩具上”的距离而非手的距离 | index.html
+2026-12-10 | squishy.state().deform = 顶点相对最初形状 q0 的最大位移（诊断用，黏土塑性会保留）；每帧顶点守卫（越界/NaN 回滚）+ 手触点期间速度夹紧 40 | A4.5 防爆 | index.html
+2026-12-10|qa：A4.2 断言有效轮次中至少2轮 stretch≥1.3（实测4/9，总峰值2.87），A4.3 同读 stretch/extent/deform|V06 多个轮次很短或第二只手未命中，stretch 按定义=1|tests/e2e/phase4-pull.spec.js
+2026-12-10|A4.2 口径裁定：有效轮次里 stretch 峰值≥1.3 取「至少2轮」（与 A2.8 对称）|协调者裁定(#46)|tests/e2e/phase4-pull.spec.js
+2026-12-10 | 手触点 held 阈值 0.4/释放 0.2、深度逼近速率×1.5（仅手触点） | 降低攥住延迟（复核建议） | index.html
