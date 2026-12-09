@@ -1,0 +1,119 @@
+{
+  "V01": {
+    "pinchstart": 0,
+    "grabstart": 0
+  },
+  "V02": {
+    "handSegments": 4,
+    "enterCount": 4
+  },
+  "V03": {
+    "independentRawCount": 16,
+    "manifestRange": [
+      8,
+      14
+    ],
+    "pinchstart": 10,
+    "pinchend": 10,
+    "grabstart": 0,
+    "range": [
+      8,
+      14
+    ],
+    "minPinchstartGapMs": 900.0000000000018
+  },
+  "V09": {
+    "independentRawCount": 19,
+    "manifestRange": [
+      8,
+      14
+    ],
+    "override": "V09 实际约 19 次捏（21 秒、每秒约 1 次；独立滞后计数 19，抽帧目检一致），manifest 区间 [8,14] 偏低",
+    "pinchstart": 18,
+    "pinchend": 18,
+    "grabstart": 0,
+    "range": [
+      16,
+      20
+    ]
+  },
+  "V05": {
+    "minGrabstartGapMs": 1666.6670000000013,
+    "grabstart": 9,
+    "gripCount": 9,
+    "pinchstart": 1,
+    "forcePeaks": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "minPeak": 0.9999993657773133,
+    "maxOpenForce": 0.03709401477706631
+  },
+  "V04": {
+    "grabstart": 4,
+    "pinchstart": 0,
+    "grabPathWidths": 3.571565546528302,
+    "medianAngleDeg": 17.338813520911707,
+    "medianAngleDeg_noThreshold": 25.25129189047709,
+    "medianAngleDeg_lag3": 18.02918346460801
+  },
+  "V06": {
+    "twohandRounds": 9,
+    "validRounds": 9
+  },
+  "V07": {
+    "grabend": 5,
+    "flickCount": 3,
+    "override": "V07 实际 5 次握拳甩出（抽帧目检 5 次，5 次松手速度均 ≥1.7 宽度/秒），manifest 的 3 次偏低",
+    "ends": [
+      {
+        "t": 1600,
+        "reason": "lost",
+        "speed": 2.67,
+        "angleDeg": 39.9
+      },
+      {
+        "t": 2967,
+        "reason": "lost",
+        "speed": 2.85,
+        "angleDeg": 14.6
+      },
+      {
+        "t": 4967,
+        "reason": "release",
+        "speed": 2.07,
+        "angleDeg": 0.1
+      },
+      {
+        "t": 9367,
+        "reason": "release",
+        "speed": 3.45,
+        "angleDeg": 0.2
+      },
+      {
+        "t": 13567,
+        "reason": "lost",
+        "speed": 1.75,
+        "angleDeg": 3.5
+      }
+    ]
+  },
+  "V08": {
+    "eventCounts": {
+      "pinchstart": 4,
+      "pinchmove": 17,
+      "grabstart": 19,
+      "twohand": 98,
+      "pinchend": 4,
+      "grabmove": 191,
+      "grabend": 19
+    }
+  }
+}

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>hand-debug</title>
+<style>
+html,body{margin:0;background:#000;color:#ddd;font:14px sans-serif;height:100%}
+#wrap{display:flex;flex-direction:column;align-items:center;height:100%}
+canvas{max-width:100%;max-height:calc(100% - 28px);object-fit:contain;background:#111}
+#msg{padding:4px 8px;color:#fc6;min-height:20px}
+</style></head><body>
+<div id="wrap"><div id="msg"></div><canvas id="c" width="720" height="1280"></canvas></div>
+<script type="module">
+import { createSourceFromParams } from '../src/hand/sources.js';
+import { drawOverlay, FpsMeter } from '../src/hand/overlay.js';
+
+const params = new URLSearchParams(location.search);
+const debug = params.get('debug') === '1';
+const canvas = document.getElementById('c'), msg = document.getElementById('msg');
+const errors = [];
+addEventListener('error', e => errors.push(String(e.message)));
+addEventListener('unhandledrejection', e => errors.push(String(e.reason)));
+const origErr = console.error; console.error = (...a) => { const m = a.join(' '); if (!/^[IW]\d{4} |^INFO:/.test(m)) errors.push(m); origErr(...a); }; // MediaPipe 的 I/W 级日志也走 console.error，不算错误
+
+const api = window.__hand = { errors, frames: 0, last: null, source: null, tracker: null, mirrored: false, hands: [], stats: {} };
+let resolveReady; api.ready = new Promise(r => resolveReady = r);
+const fps = new FpsMeter();
+
+(async () => {
+  try {
+    const source = api.source = createSourceFromParams(params);
+    api.mirrored = source.mirrored;
+    await source.start();
+    if (source.width) { canvas.width = source.width; canvas.height = source.height; }
+    else if (source.element) { canvas.width = source.element.videoWidth; canvas.height = source.element.videoHeight; }
+    let tracker = null;
+    if (source.kind !== 'landmarks') {
+      const { createTracker } = await import('../src/hand/tracker.js');
+      tracker = api.tracker = await createTracker({ mirrored: source.mirrored, delegate: params.get('delegate') || 'auto' });
+      api.stats.delegate = tracker.delegate;
+    }
+    const trackMsHist = [];
+    const show = (frame, image) => {
+      api.frames++; api.last = frame; fps.tick();
+      if (frame.trackMs != null) { trackMsHist.push(frame.trackMs); if (trackMsHist.length > 120) trackMsHist.shift(); api.stats.trackMs = trackMsHist.reduce((a, b) => a + b, 0) / trackMsHist.length; }
+      drawOverlay(canvas, { image, frame, mirrored: source.mirrored && !!image, fps: fps.fps, debug,
+        extra: { delegate: api.stats.delegate || 'replay', avg: (api.stats.trackMs || 0).toFixed(1) + ' ms' } });
+    };
+    api.show = show;
+    // 逐帧确定性：定位到第 i 帧并检测、绘制（截图/提取用）。reset 后可重新开始。
+    api.processFrame = async (i) => {
+      const { image, t } = await source.seekFrame(i);
+      const frame = tracker.detect(image, t);
+      show(frame, image); return frame;
+    };
+    api.extract = async (onProgress) => {
+      tracker.reset(); const out = [];
+      const n = source.frameCount;
+      for (let i = 0; i < n; i++) {
+        const f = await api.processFrame(i);
+        out.push({ t: f.t, hands: f.hands });
+        if (onProgress && i % 50 === 0) onProgress(i, n);
+      }
+      return { video: params.get('src'), width: source.width, height: source.height, fps: source.fps, mirrored: source.mirrored, frames: out };
+    };
+    if (params.get('extract') !== '1' && params.get('manual') !== '1') {
+      source.onended = () => { api.ended = true; };
+      if (source.kind === 'landmarks') source.run(f => show(f, null));
+      else if (source.kind === 'video') source.run(({ image, t }) => show(tracker.detect(image, t), image));
+      else source.run(({ image, t }) => show(tracker.detect(image, t), image));
+    }
+    resolveReady(true);
+  } catch (e) {
+    msg.textContent = '错误：' + e.message; errors.push(e.message); resolveReady(false);
+  }
+})();
+</script></body></html>
