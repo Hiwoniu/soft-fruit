@@ -63,7 +63,7 @@ test('A1.5 关键点数据：V01–V09 帧数与视频相差 ≤2%，格式正�
 
 test('A1.6 关键点回放不加载 MediaPipe（无 wasm/模型/bundle 请求）', async ({ page }) => {
   const reqs = []; page.on('request', r => reqs.push(r.url()));
-  await page.goto('/pages/hand-debug.html?input=landmarks&src=/fixtures/landmarks/V03.json&speed=4&debug=1');
+  await page.goto('pages/hand-debug.html?input=landmarks&src=../fixtures/landmarks/V03.json&speed=4&debug=1');
   expect(await page.waitForFunction(() => window.__hand).then(() => page.evaluate(() => window.__hand.ready))).toBe(true);
   await page.waitForFunction(() => window.__hand.frames > 50, null, { timeout: 20000 });
   const bad = reqs.filter(u => /\.wasm|\.task|vision_bundle|vendor\/mediapipe|tracker\.js/.test(u));
@@ -75,7 +75,7 @@ test('A1.6 关键点回放不加载 MediaPipe（无 wasm/模型/bundle 请求）
 
 test('回放确定性：同一 JSON 两次回放帧序列一致', async ({ page }) => {
   const run = async () => {
-    await page.goto('/pages/hand-debug.html?input=landmarks&src=/fixtures/landmarks/V06.json&speed=20');
+    await page.goto('pages/hand-debug.html?input=landmarks&src=../fixtures/landmarks/V06.json&speed=20');
     await page.waitForFunction(() => window.__hand.ended === true, null, { timeout: 60000 });
     return page.evaluate(() => window.__hand.frames);
   };
@@ -88,7 +88,7 @@ test.describe('A1.7 调试画面截图（真实 MediaPipe）', () => {
     const browser = await chromium.launch({ channel: 'chrome', args: ['--autoplay-policy=no-user-gesture-required'] });
     const page = await browser.newPage();
     try {
-    await page.goto(`${baseURL.replace(/\/$/, '')}/pages/hand-debug.html?input=video&src=/test-videos/converted/${id}.mp4&manual=1&delegate=cpu&mirrored=1&debug=1`);
+    await page.goto(`${baseURL.replace(/\/$/, '')}/pages/hand-debug.html?input=video&src=../test-videos/converted/${id}.mp4&manual=1&delegate=cpu&mirrored=1&debug=1`);
     await page.waitForFunction(() => !!window.__hand); const ok = await page.evaluate(() => window.__hand.ready); expect(ok).toBe(true);
     const d = fx(id); const frames = pick(d); 
     // 顺序处理到各目标帧（VIDEO 模式时间戳需递增，所以先预热前一小段）
@@ -103,11 +103,22 @@ test.describe('A1.7 调试画面截图（真实 MediaPipe）', () => {
     } finally { await browser.close(); }
   };
   test('V03 三张', async ({ baseURL }, ti) => {
-    test.skip(ti.project.name !== 'chromium', '仅 chromium 项目跑（内部用本机 Chrome 解码 H.264）'); test.setTimeout(240000);
+    test.skip(ti.project.name !== 'chromium' || !/localhost|127\.0\.0\.1/.test(baseURL), '仅本地 chromium 跑：需本机 Chrome 解码 H.264，且 test-videos 是私有的、不部署到线上'); test.setTimeout(240000);
     await shots(baseURL, 'V03', d => { const idx = d.frames.map((f, i) => f.hands.length ? i : -1).filter(i => i >= 0); return [idx[Math.floor(idx.length * .15)], idx[Math.floor(idx.length * .5)], idx[Math.floor(idx.length * .85)]]; });
   });
   test('V06 三张（含双手）', async ({ baseURL }, ti) => {
-    test.skip(ti.project.name !== 'chromium', '仅 chromium 项目跑（内部用本机 Chrome 解码 H.264）'); test.setTimeout(240000);
+    test.skip(ti.project.name !== 'chromium' || !/localhost|127\.0\.0\.1/.test(baseURL), '仅本地 chromium 跑：需本机 Chrome 解码 H.264，且 test-videos 是私有的、不部署到线上'); test.setTimeout(240000);
     await shots(baseURL, 'V06', d => { const idx = d.frames.map((f, i) => f.hands.length === 2 ? i : -1).filter(i => i >= 0); return [idx[Math.floor(idx.length * .15)], idx[Math.floor(idx.length * .5)], idx[Math.floor(idx.length * .85)]]; });
   });
+});
+
+test('线上/本地：landmarks 页面加载无报错（相对路径，兼容子路径）', async ({ page }) => {
+  const errs = []; page.on('pageerror', e => errs.push(String(e)));
+  const bad = []; page.on('response', r => { if (r.status() >= 400 && !/favicon/.test(r.url())) bad.push(r.status() + ' ' + r.url()); });
+  await page.goto('pages/hand-debug.html?input=landmarks&src=../fixtures/landmarks/V03.json');
+  await page.waitForFunction(() => window.__hand);
+  expect(await page.evaluate(() => window.__hand.ready)).toBe(true);
+  await page.waitForFunction(() => window.__hand.frames > 20, null, { timeout: 20000 });
+  expect(errs).toEqual([]); expect(bad).toEqual([]);
+  expect(await page.evaluate(() => window.__hand.errors)).toEqual([]);
 });
