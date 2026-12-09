@@ -173,7 +173,7 @@ export function createGestureEngine(userConfig = {}) {
       f.pinchCurlWeight * map01(m.curl, f.pinchCurlLo, f.pinchCurlHi);
     if (state === 'grabbing') return grabF;
     if (state === 'pinching') return pinchF;
-    return Math.max(grabF, pinchF);
+    return grabF; // 空闲时只显示握力（张开=0），避免 ratio 偶然低造成假力度
   }
 
   function pushHist(tr, ms, p) {

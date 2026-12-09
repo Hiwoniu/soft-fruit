@@ -22,3 +22,10 @@
 2026-12-10|gestures：V09 实测约19次捏、V07 实测5次甩手，与 manifest(8-14/3±1)不符，测试采用独立复核后的区间(见 reports/phase-2/README.md)|manifest 为 5~6fps 人工计数，快动作混叠|tests/unit/gestures-real.test.js
 2026-12-10 | 修订 mapping.js：front 默认 flipX 改为 false（输入已是用户视角，tracker/fixtures/gestures 均已按 mirrored 修正，engine 不再翻转）；flipX=true 仅用于喂未修正的原始镜头坐标 | 避免二次翻转 | mapping 调用方（bridge/阶段3）
 2026-12-10|gestures：统一镜像约定——引擎输入已是用户视角，config.mirrored 默认 false，replayFixture 不读 fx.mirrored；pinch 增加 maxCurlRise=0.06 与 cooldownMs=250|避免二次翻转；降低握拳途中误捏|src/hand/gestures.js, gesture-config.js
+2026-12-10 | 手输入模式俯视相机：仰角 68°（60~75° 区间中值），距离横屏 9.2/竖屏 10.5，目标点 (0,0.35,0)，OrbitControls 的旋转/缩放/平移全关；背景为暖灰桌面渐变（CSS body.hand），托盘保留作“桌面上的盘子”，AR 模式隐藏托盘 | 与用户从上往下的视线一致，玩具完整入镜 | index.html
+2026-12-10 | placeAt 通过平移相机（及 OrbitControls target）实现，不移动物理体；手抓住肉时 handDrag=true，原本 feel.fixed 的黏土也可被拖走，松手后弹回原位 | 避免动原版物理里的各种绝对坐标（蜡壳、珠子、浆） | index.html
+2026-12-10 | squishy.state().touches[].depth 为归一化深度（手指深度/maxDepth 的平均，0~1）；maxPress 由 syncMesh 在 JS 侧同步取 press 最大值（流体玩具为 0）；index.html 无参数也提供 window.squishy | 便于测试相关性/G6 读取 | index.html
+2026-12-10 | 手输入模式触发条件：URL 含 input/toy/test/facing 任一参数；缺省玩具 crisp，未知 ?toy= 回退 crisp 并 console.warn；原版 UI 里新增“握”工具按钮（鼠标也能握） | 契约 | index.html
+2026-12-10|gestures：pinch force 映射改为 ratio 0.65→0.2 占0.85、curl 0→0.3 占0.15|真实捏 ratio 多在 0.15~0.55，计划原映射(0.25→0.05)force 恒≈0，后续按压无力度|src/hand/gesture-config.js
+2026-12-10|qa：阶段3 测试玩具用 cake；A3.5 取松手后 2s 窗口内 maxPress 最小值<0.05；A3.4 轴对应取最优 4 选 1|crisp force=1 时 maxPress 仅0.35；回放中抓取间隔常<2s|tests/e2e/phase3-*.spec.js
+2026-12-10|qa：A3.5 改为松手满2s读数(1.9-2.1s均值) ≤ max(0.05, 静置基线+0.02)，另加直接API严格用例|cake 静置基线自身≈0.054>0.05；回放里抓取间隔<2.1s的松手无法读恰好2s|tests/e2e/phase3-grab.spec.js

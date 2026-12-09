@@ -16,6 +16,16 @@
     background:radial-gradient(120% 90% at 50% 20%, #fff6fb 0%, #fbe3f1 38%, #e3dcff 100%);
     user-select:none; -webkit-user-select:none;
   }
+  /* [手输入补丁] 桌面背景 / AR 底层视频 / 调试小窗 */
+  body.hand { background:
+    repeating-linear-gradient(90deg, rgba(90,55,25,.10) 0 2px, transparent 2px 160px),
+    repeating-linear-gradient(90deg, rgba(255,255,255,.05) 0 38px, rgba(120,75,35,.05) 38px 76px),
+    radial-gradient(120% 100% at 50% 35%, #d9b88c 0%, #c79f70 55%, #a97f52 100%); }      /* 木桌：竖向板缝 + 暖木色渐变 */
+  body.hand.ar { background:#000; }
+  #arVideo { position:fixed; inset:0; width:100%; height:100%; object-fit:cover; display:none; z-index:0; }
+  body.hand.ar #arVideo { display:block; }
+  body.hand.ar canvas#stage { background:transparent; }
+  body.hand :is(#hint, #hintHold, #hintTool) { display:none; }
   canvas#stage { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; cursor:grab; }
   .glass { background:var(--pill); border:1px solid var(--line); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
            box-shadow:0 8px 28px rgba(150,110,170,.16); }
@@ -87,7 +97,7 @@
     header { left:0; right:0; top:calc(58px + env(safe-area-inset-top)); text-align:center; }
     header h1 { font-size:19px; } header p { display:none; }
     #tools { top:auto; left:50%; bottom:calc(14px + env(safe-area-inset-bottom)); transform:translateX(-50%); flex-direction:row; gap:6px; padding:6px; border-radius:24px; }
-    #tools button { width:74px; height:60px; }
+    #tools button { width:64px; height:60px; }
     #bottom { bottom:calc(94px + env(safe-area-inset-bottom)); }
     .seg button { padding:8px 14px; }
     #hint { top:75%; transform:none; }
@@ -99,6 +109,7 @@
 </style>
 </head>
 <body>
+<video id="arVideo" playsinline muted autoplay></video>
 <canvas id="stage"></canvas>
 
 <button id="back" class="pillbtn glass">‹ 全部捏捏</button>
@@ -120,6 +131,7 @@
   <button data-tool="poke" class="on"><i>👆</i>戳</button>
   <button data-tool="pinch"><i>🤏</i>捏</button>
   <button data-tool="palm"><i>✋</i>压</button>
+  <button data-tool="grab"><i>✊</i>握</button>
 </div>
 
 <div id="bottom">
@@ -197,6 +209,13 @@
     el.textContent = '加载失败：' + (e.message || '请检查网络（需要从 CDN 加载 three.js）');
   });
 </script>
+<script>
+  /* [手输入补丁] 收集 console.error / 未处理异常，供 __fruitTest.errors() 读取 */
+  window.__pageErrors = [];
+  (() => { const ce = console.error; console.error = function (...a) { try { window.__pageErrors.push(a.map(String).join(' ')); } catch (e) {} return ce.apply(this, a); }; })();
+  addEventListener('error', e => window.__pageErrors.push(String(e.message || e.error)));
+  addEventListener('unhandledrejection', e => window.__pageErrors.push('unhandledrejection: ' + String(e.reason && e.reason.message || e.reason)));
+</script>
 <script src="sounds.js"></script>
 <script type="module">
 import * as THREE from 'three';
@@ -218,9 +237,17 @@ const TOOLS = {
   pinch: { r: 0.18, maxDepth: 1.00, floor: 0.06, rate: 4.5, grip: 1,     // 同一只手的两根手指呈 ∧ 形夹住一块肉
            spread: 0.66, sink: 0.52, hand: 1.9 },
   palm:  { r: 1.75, keep: 0.45, floor: 0, rate: 1.8, grip: 0, plate: true },   // 平板从上往下压，越压越吃力
+  // [手输入补丁] 握：抓住点四周 5 根虚拟手指，向中心合拢（合拢程度 = 深度，由 force 控制），把整团肉攥住；参数仿 pinch
+  grab:  { r: 0.17, maxDepth: 1.00, floor: 0.06, rate: 4.5, grip: 1, spread: 0.95, sink: 0.46, hand: 1.9, fingers: 5, reach: 1.7 },
 };
 const SUBSTEPS = 6, GRAVITY = 6, K_ANCHOR = 150, FINGER_SPEED = 9;
 const coarse = matchMedia('(pointer: coarse)').matches;
+// [手输入补丁] 带 input/toy/test/facing 参数时进入“手输入模式”：直接进玩具、固定俯视相机；无参数则完全是原版
+const QS = new URLSearchParams(location.search);
+const HAND = ['input', 'toy', 'test', 'facing'].some(k => QS.has(k));
+const AR = HAND && QS.get('facing') === 'environment';
+if (HAND) document.body.classList.add('hand', ...(AR ? ['ar'] : []));
+let handDrag = false;            // 有手控制的触点正抓着肉：此时整团可以被拖走（黏土原本“坐在原地”）
 let feel = FEELS.bouncy, feelName = 'bouncy', toyName = 'cake', tool = 'poke';
 
 /* ───────────────────────── 渲染基础 ───────────────────────── */
@@ -256,6 +283,7 @@ const plate = new THREE.Mesh(
   new THREE.MeshPhysicalMaterial({ color: 0xfdf3ff, roughness: 0.55, clearcoat: 0.4, clearcoatRoughness: 0.4 })
 );
 plate.position.y = -0.05; plate.receiveShadow = true; scene.add(plate);
+if (AR) plate.visible = false;      // [手输入补丁] AR：玩具直接叠在视频上
 
 /* ───────────────────────── 建模：二十面球细分 + 小熊外形 ───────────────────────── */
 function icosphere(level) {
@@ -409,8 +437,8 @@ function substep(h) {
   cx /= N; cy /= N; cz /= N;
 
   // 2) 形状匹配 + 把整体轻轻拉回托盘中心
-  if (feel.fixed) { cx = 0; cy = restCY; cz = 0; }   // 黏土坐在原地：手指推它、捏着往上提，它都只是局部变形，不会整个被推走或拎起来
-  const a = Math.min(1, feel.kShape * h2), an = (feel.anchor ?? K_ANCHOR) * h2;
+  if (feel.fixed && !handDrag) { cx = 0; cy = restCY; cz = 0; }   // 黏土坐在原地：手指推它、捏着往上提，它都只是局部变形，不会整个被推走或拎起来
+  const a = Math.min(1, feel.kShape * h2), an = handDrag ? 0 : (feel.anchor ?? K_ANCHOR) * h2;
   const ax = -cx * an, az = -cz * an;
   for (let i = 0; i < n3; i += 3) {
     pos[i]   += a * (cx + q[i]   - pos[i])   + ax;
@@ -503,7 +531,8 @@ function substep(h) {
     const f = fingers[k];
     if (!f.grip) continue;
     const c = f.c;
-    if (!f.held && f.depth > f.maxDepth * 0.85) {
+    if (f.held && f.touch.hand && f.depth < f.maxDepth * 0.35) f.held = null;      // [手输入补丁] 手松开力度 → 放开抓住的皮
+    if (!f.held && f.depth > f.maxDepth * (f.touch.hand ? 0.55 : 0.85)) {
       const idx = [], off = [], rr = f.r * f.r * 0.8;
       for (let i = 0; i < n3; i += 3) {
         const dx = pos[i] - c.x, dy = pos[i+1] - c.y, dz = pos[i+2] - c.z;
@@ -545,7 +574,7 @@ function substep(h) {
     let mx = 0, my = 0, mz = 0;
     for (let i = 0; i < n3; i += 3) { mx += pos[i]; my += pos[i+1]; mz += pos[i+2]; }
     mx /= N; my /= N; mz /= N;
-    if (feel.fixed) { mx = 0; my = restCY; mz = 0; }
+    if (feel.fixed && !handDrag) { mx = 0; my = restCY; mz = 0; }
     const kp = 1 - Math.exp(-feel.plastic * h), yl = feel.yield, cap = feel.cap || 0.6;
     for (let i = 0; i < n3; i += 3) {
       const dx = pos[i] - mx - q[i], dy = pos[i+1] - my - q[i+1], dz = pos[i+2] - mz - q[i+2];
@@ -736,7 +765,9 @@ const bear = new THREE.Mesh(geo, skin);
 bear.castShadow = true; bear.receiveShadow = true; bear.frustumCulled = false;
 scene.add(bear);
 
+let maxPress = 0;      // [手输入补丁] 全身最大按压程度（着色器 press 属性的最大值，JS 侧同步算）
 function syncMesh() {
+  let mp = 0;
   let cx = 0, cy = 0, cz = 0;
   for (let i = 0; i < N * 3; i += 3) { cx += pos[i]; cy += pos[i+1]; cz += pos[i+2]; }
   cx /= N; cy /= N; cz /= N;
@@ -746,7 +777,9 @@ function syncMesh() {
     // 沿法线向内的位移量 → 着色器里的“按压程度”
     const inward = (cx + q[i] - pos[i]) * nrm[i] + (cy + q[i+1] - pos[i+1]) * nrm[i+1] + (cz + q[i+2] - pos[i+2]) * nrm[i+2];
     press[k] = inward > 0 ? Math.min(1, inward * 2.2) : 0;
+    if (press[k] > mp) mp = press[k];
   }
+  maxPress = mp;
   geo.attributes.press.needsUpdate = true;
   geo.attributes.position.needsUpdate = true;
   geo.attributes.normal.needsUpdate = true;
@@ -759,9 +792,19 @@ const controls = (() => {
   const c = new OrbitControls(camera, canvas);
   c.target.set(0, 0.72, 0); c.enablePan = false; c.enableDamping = true;
   c.minDistance = 3.5; c.maxDistance = 13; c.maxPolarAngle = Math.PI * 0.49; c.minPolarAngle = 0.25;
+  if (HAND) { c.enableRotate = c.enableZoom = c.enablePan = false; c.minPolarAngle = 0; c.enableDamping = false; }      // [手输入补丁] 固定相机
   c.update();
   return c;
 })();
+// [手输入补丁] 固定俯视相机（仰角见 DECISIONS.md）
+const HAND_ELEV = 68;
+function handCam() {
+  const tall = innerWidth < innerHeight * 0.8, el = HAND_ELEV * Math.PI / 180;
+  const fovH = Math.atan(Math.tan(camera.fov * Math.PI / 360) * camera.aspect), dist = Math.max(9.2, 2.6 / Math.tan(fovH));      // 竖屏按宽度算距离，托盘不被裁
+  controls.target.set(0, 0.35, 0);
+  camera.position.set(0, 0.35 + dist * Math.sin(el), dist * Math.cos(el));
+  controls.update();
+}
 
 const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
 const touches = new Map();     // pointerId → { o, d, list:[finger] }
@@ -811,6 +854,44 @@ function aim(f) {
   if (f.target.y < minY) f.target.y = minY;
 }
 const _side = new THREE.Raycaster();
+// [手输入补丁] 握：cfg.fingers 根手指均匀分布在抓住点周围的切平面上，各自从外向中心合拢（复用 pinch 手指的几何，sg=1，s=指尖所在方向）
+function buildGrab(touch, cfg, n) {
+  const s0 = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+  s0.addScaledVector(n, -s0.dot(n));
+  if (s0.lengthSq() < 0.01) s0.setFromMatrixColumn(camera.matrixWorld, 0).addScaledVector(n, -s0.dot(n));
+  s0.normalize();
+  const s1 = new THREE.Vector3().crossVectors(n, s0).normalize(), nf = cfg.fingers || 5, zero = new THREE.Vector3();
+  for (let i = 0; i < nf; i++) {
+    const a = (i / nf) * Math.PI * 2, s = s0.clone().multiplyScalar(Math.cos(a)).addScaledVector(s1, Math.sin(a));
+    makeFinger(touch, zero, s.clone().negate(), cfg, cfg.maxDepth, { sg: 1, s, n });
+  }
+}
+function toolCfg(name) {
+  let cfg = TOOLS[name];
+  const sz = TOYS[toyName].size;
+  if (TOYS[toyName].pressK) cfg = { ...cfg, rate: cfg.rate * TOYS[toyName].pressK };
+  if (sz) { cfg = { ...cfg }; for (const k of ['r', 'maxDepth', 'floor', 'spread', 'sink', 'hand']) if (cfg[k]) cfg[k] *= sz; }
+  return cfg;
+}
+// 同一触点换手指（pinch <-> grab）：保留锚点和法线，不重做射线；新手指继承当前深度
+function switchHandTool(touch, name) {
+  if (!touch.n || (name !== 'pinch' && name !== 'grab')) return false;
+  const d = touch.list.length ? touch.list.reduce((m, f) => Math.max(m, f.depth / f.maxDepth), 0) : 0;
+  for (const f of touch.list) { scene.remove(f.mesh); const i = fingers.indexOf(f); if (i >= 0) fingers.splice(i, 1); }
+  touch.list = []; touch.tool = name;
+  const cfg = toolCfg(name), zero = new THREE.Vector3();
+  if (name === 'grab') buildGrab(touch, cfg, touch.n);
+  else {
+    const n = touch.n, s = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+    s.addScaledVector(n, -s.dot(n));
+    if (s.lengthSq() < 0.01) s.setFromMatrixColumn(camera.matrixWorld, 0).addScaledVector(n, -s.dot(n));
+    s.normalize();
+    for (const sg of [1, -1]) makeFinger(touch, zero, s.clone().multiplyScalar(-sg), cfg, cfg.maxDepth, { sg, s, n });
+  }
+  touch.reach = touch.hand && cfg.reach ? cfg.reach : 0.9;
+  for (const f of touch.list) { f.depth = d * f.maxDepth; aim(f); }
+  return true;
+}
 function onDown(e) {
   if (e.button > 0) return;
   setRay(e);
@@ -823,7 +904,8 @@ function onDown(e) {
   const sz = TOYS[toyName].size;
   if (TOYS[toyName].pressK) cfg = { ...cfg, rate: cfg.rate * TOYS[toyName].pressK };      // 硬一点的捏捏：手指按进去更慢、更吃力
   if (sz) { cfg = { ...cfg }; for (const k of ['r', 'maxDepth', 'floor', 'spread', 'sink', 'hand']) if (cfg[k]) cfg[k] *= sz; }      // 小一号的捏捏：手指也跟着小一号
-  const touch = { t0: hit.distance, anchor: hit.point.clone(), home: hit.point.clone(), reach: cfg.grip ? (fluid ? 2.2 : 0.9) : 99, list: [] };
+  const touch = { t0: hit.distance, anchor: hit.point.clone(), home: hit.point.clone(), reach: cfg.grip ? (fluid ? 2.2 : (e.hand && cfg.reach) || 0.9) : 99, list: [],
+                  hand: !!e.hand, force: 0, tool };      // [手输入补丁] hand：由手控制（深度由 force 决定、不设 fixed）
   touches.set(e.pointerId, touch);
   const zero = new THREE.Vector3();
   if (tool === 'poke') {
@@ -838,7 +920,12 @@ function onDown(e) {
     if (s.lengthSq() < 0.01) s.setFromMatrixColumn(camera.matrixWorld, 0).addScaledVector(n, -s.dot(n));
     s.normalize();
     for (const sg of [1, -1]) makeFinger(touch, zero, s.clone().multiplyScalar(-sg), cfg, cfg.maxDepth, { sg, s, n });
-    if (!fluid) touch.fixed = true;                    // 捏：只算“按下去、拿起来”这一下，按住时拖动鼠标不带着肉走（史莱姆除外，它要能拉丝）
+    touch.n = n;
+    if (!fluid && !e.hand) touch.fixed = true;         // 捏：只算“按下去、拿起来”这一下，按住时拖动鼠标不带着肉走（史莱姆除外，它要能拉丝）
+  } else if (tool === 'grab') {
+    // [手输入补丁] 握：四周一圈手指向抓住点合拢
+    const n = (hit.normal || hit.face.normal).clone().normalize();
+    touch.n = n; buildGrab(touch, cfg, n);
   } else {
     // 压：平板贴在按下的位置，朝着“按下点 → 底部中心”的方向压过去
     const A = fluid ? sp : pos, AN = fluid ? SL.n : N;
@@ -1084,24 +1171,33 @@ function resize() {
   camera.aspect = w / h;
   camera.fov = w < h ? 46 : 34;         // 竖屏拉宽视角，保证小熊完整入镜
   camera.updateProjectionMatrix();
+  if (HAND) handCam();      // [手输入补丁] 视口变化后按新宽高重算固定相机
 }
 addEventListener('resize', resize); resize();
 
 let last = performance.now();
 let playing = false;
+const frameCbs = [];
+const PERF = { a: [], push(p, r, dt) { this.a.push([p, r, dt]); if (this.a.length > 120) this.a.shift(); },
+  avg() { const n = this.a.length || 1, s = this.a.reduce((x, v) => [x[0] + v[0], x[1] + v[1], x[2] + v[2]], [0, 0, 0]); return { physicsMs: s[0] / n, renderMs: s[1] / n, fps: s[2] > 0 ? n / s[2] : 0 }; } };
 function frame(now) {
   if (!playing) { last = now; requestAnimationFrame(frame); return; }      // 在首页时不模拟、不渲染
   const dt = Math.min((now - last) / 1000, 1 / 30); last = now;
+  const t0 = performance.now();
   if (!window.__manual) advance(dt);        // __manual：自动测试时由脚本自己一步步推进，不受浏览器给后台标签页降速的影响
+  const t1 = performance.now();
   controls.update(); hintTick(now);
   renderer.render(scene, camera);
+  PERF.push(t1 - t0, performance.now() - t1, dt); if (!window.__frameN) window.__frameN = 0; window.__frameN++;
+  for (const fn of frameCbs) { try { fn(dt); } catch (err) { console.error(err); } }      // [手输入补丁] squishy.onFrame
   requestAnimationFrame(frame);
 }
 function advance(dt) {
   if (dt > 0) {
     let deepest = 0;
+    handDrag = fingers.some(f => f.touch.hand && f.held);
     for (const f of fingers) {          // 按得越久陷得越深
-      f.depth += (f.maxDepth - f.depth) * (1 - Math.exp(-f.rate * dt));
+      f.depth += ((f.touch.hand ? f.touch.force * f.maxDepth : f.maxDepth) - f.depth) * (1 - Math.exp(-f.rate * dt));      // [手输入补丁] 手：目标深度 = force×maxDepth
       aim(f);
       if (f.depth > deepest) deepest = f.depth;
     }
@@ -1736,7 +1832,7 @@ function waxUpdate(dt) {
   let cx = 0, cy = 0, cz = 0;
   for (let i = 0; i < N * 3; i += 3) { cx += pos[i]; cy += pos[i+1]; cz += pos[i+2]; }
   cx /= N; cy /= N; cz /= N;
-  if (feel.fixed) { cx = 0; cy = restCY; cz = 0; }
+  if (feel.fixed && !handDrag) { cx = 0; cy = restCY; cz = 0; }
   shardDev.fill(0); devMax = 0;
   for (let i = 0, k = 0; k < N; i += 3, k++) {
     const s = vertShard[k], dx = pos[i] - cx - q0[i], dy = pos[i+1] - cy - q0[i+1], dz = pos[i+2] - cz - q0[i+2];
@@ -3020,6 +3116,7 @@ function makeThumbs() {
   step();
 }
 function homeCam() {
+  if (HAND) { handCam(); return; }      // [手输入补丁]
   const tall = innerWidth < innerHeight * 0.8;
   camera.position.set(0, tall ? 2.3 : 1.9, tall ? 7.6 : 5.9); controls.target.set(0, tall ? 0.4 : 0.72, 0); controls.update();
 }
@@ -3081,12 +3178,13 @@ function hintDom() {
 }
 controls.addEventListener('start', () => { if (playing) hintDone('rot'); });
 function enterToy(el) {
-  loadToy(el.dataset.toy); hintStart(TOYS[el.dataset.toy]);
+  loadToy(el.dataset.toy); if (!HAND) hintStart(TOYS[el.dataset.toy]);
   document.getElementById('toyTitle').textContent = el.dataset.name;
   document.body.classList.add('playing'); playing = true;
   resize(); homeCam();
-  if (TOYS[el.dataset.toy].top) { camera.position.set(0, 4.3, 4.3); controls.target.set(0, 0.25, 0); controls.update(); }      // 扁平的捏捏：从斜上方看
-  if (innerWidth < innerHeight * 0.8 && !TOYS[el.dataset.toy].fluid) {      // 手机竖屏：镜头再拉近，捏捏看起来大 20%；但横着很长的（胡萝卜、热狗）拉近到刚好不出屏幕为止
+  if (HAND) handCam();      // [手输入补丁] 固定俯视，不做原版的镜头微调
+  else if (TOYS[el.dataset.toy].top) { camera.position.set(0, 4.3, 4.3); controls.target.set(0, 0.25, 0); controls.update(); }      // 扁平的捏捏：从斜上方看
+  if (!HAND && innerWidth < innerHeight * 0.8 && !TOYS[el.dataset.toy].fluid) {      // 手机竖屏：镜头再拉近，捏捏看起来大 20%；但横着很长的（胡萝卜、热狗）拉近到刚好不出屏幕为止
     camera.updateMatrixWorld(true); let e = 0.01; const v = new THREE.Vector3();
     for (let i = 0; i < N * 3; i += 9) e = Math.max(e, Math.abs(v.set(pos[i], pos[i+1], pos[i+2]).project(camera).x));
     camera.position.sub(controls.target).multiplyScalar(1 / Math.min(1.2, 0.93 / e)).add(controls.target); controls.update();
@@ -3101,9 +3199,76 @@ document.getElementById('back').onclick = () => {
   fingers.length = 0; touches.clear(); controls.enabled = true;
   playing = false; document.body.classList.remove('playing'); hintStop();
 };
-makeThumbs();
+if (!HAND) makeThumbs();      // [手输入补丁] 手输入模式不进首页，不生成缩略图
 requestAnimationFrame(frame);
 window.__loaded = true;
+
+/* ───────────────────────── [手输入补丁] window.squishy：手输入接口（见 reports/phase-3/CONTRACT.md） ───────────────────────── */
+const _v3 = new THREE.Vector3();
+const fakeEv = (id, x, y) => ({ pointerId: id, clientX: x, clientY: y, button: 0, hand: true });
+function toyCentroid() {
+  const A = TOYS[toyName].fluid ? sp : pos, n = TOYS[toyName].fluid ? SL.n : N;
+  let x = 0, y = 0, z = 0;
+  for (let i = 0; i < n * 3; i += 3) { x += A[i]; y += A[i+1]; z += A[i+2]; }
+  n && (x /= n, y /= n, z /= n);
+  return { x, y, z };
+}
+function enterToyByName(name) {
+  const el = document.querySelector('.card[data-toy="' + name + '"]') || { dataset: { toy: name, name } };
+  enterToy(el);
+}
+let readyRes; const readyP = new Promise(r => readyRes = r);
+window.squishy = {
+  ready: readyP,
+  mode: AR ? 'ar' : 'topdown',
+  down(id, x, y, t = 'pinch') {
+    if (touches.has(id)) this.up(id);
+    const prev = tool; tool = TOOLS[t] ? t : 'pinch';
+    try { onDown(fakeEv(id, x, y)); } finally { tool = prev; }
+    const touch = touches.get(id);
+    if (touch) touch.tool = TOOLS[t] ? t : 'pinch';
+    return !!touch;
+  },
+  move(id, x, y) { onMove(fakeEv(id, x, y)); },
+  up(id) { onUp(fakeEv(id, 0, 0)); },
+  setForce(id, force) { const t = touches.get(id); if (t) t.force = Math.max(0, Math.min(1, +force || 0)); },
+  switchTool(id, name) { const t = touches.get(id); return !!t && switchHandTool(t, name); },
+  state() {
+    const r = canvas.getBoundingClientRect(), out = [];
+    for (const [id, t] of touches) {
+      _v3.copy(t.anchor).project(camera);
+      const L = t.list, depth = L.length ? L.reduce((m, f) => m + f.depth / f.maxDepth, 0) / L.length : 0;
+      out.push({ id, tool: t.tool, fingers: L.length, depth, force: t.force, held: L.some(f => f.held),
+                 anchor: { x: t.anchor.x, y: t.anchor.y, z: t.anchor.z },
+                 screen: { x: r.left + (_v3.x + 1) / 2 * r.width, y: r.top + (1 - _v3.y) / 2 * r.height } });
+    }
+    return { touches: out, maxPress, centroid: toyCentroid(), stretch: 0, toy: toyName, mode: this.mode };
+  },
+  placeAt(x, y) {      // 把玩具中心移到屏幕 (x,y)：平移相机（物理不动），在玩具质心所在的水平面上算偏移
+    const c = toyCentroid(); setRay({ clientX: x, clientY: y });
+    const ray = raycaster.ray; if (Math.abs(ray.direction.y) < 1e-4) return false;
+    const k = (c.y - ray.origin.y) / ray.direction.y; if (k <= 0) return false;
+    const dx = c.x - (ray.origin.x + ray.direction.x * k), dz = c.z - (ray.origin.z + ray.direction.z * k);
+    camera.position.x += dx; camera.position.z += dz; controls.target.x += dx; controls.target.z += dz; controls.update();
+    return true;
+  },
+  onFrame(fn) { frameCbs.push(fn); return () => { const i = frameCbs.indexOf(fn); if (i >= 0) frameCbs.splice(i, 1); }; },
+  loadToy(name) {
+    if (!TOYS[name]) { console.warn('squishy.loadToy: 未知玩具 ' + name); return false; }
+    if (!playing) enterToyByName(name); else { loadToy(name); if (HAND) handCam(); }
+    return true;
+  },
+  perf() { return PERF.avg(); },
+  errors() { return window.__pageErrors.slice(); },
+  get frames() { return window.__frameN || 0; },
+};
+if (HAND) {
+  let want = QS.get('toy') || 'crisp';
+  if (!TOYS[want]) { console.warn('?toy=' + want + ' 还没有，先用 crisp'); want = 'crisp'; }
+  enterToyByName(want);
+}
+{ const done = () => readyRes(true); if (HAND) { let n = 0; const w = () => (++n > 2 ? done() : requestAnimationFrame(w)); requestAnimationFrame(w); } else done(); }
+if (HAND) import('./src/input.js').catch(err => console.warn('src/input.js 未能加载：', err && err.message));
 
 window.__nie = { SO, NSO, FIZZ, get volScale() { return volScale; }, stain, knead, colDir, camera, controls, press, q, pos, vel, fingers, get activity() { return activity; }, N, substep, volumeAndGrad, get V0() { return V0; }, loadToy, advance, sfx, waxSt, WAX, shell, YOLK, SL, MCG, sp, sv, slimeStep, slimeSurface, slimeMesh, bondJ, get pairN() { return pairN; } };
 </script>

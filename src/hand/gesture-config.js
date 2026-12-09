@@ -12,12 +12,12 @@ export const DEFAULT_CONFIG = {
   grab: { enter: 0.65, exit: 0.45 },
   pinch: { enter: 0.65, exit: 0.85, enterCurlMax: 0.25, othersCurlMax: 0.6, confirmFrames: 2, maxCurlRise: 0.06, cooldownMs: 250 },
   force: {
-    pinchRatioHi: 0.25,
-    pinchRatioLo: 0.05,
-    pinchRatioWeight: 0.6,
-    pinchCurlWeight: 0.4,
-    pinchCurlLo: 0.2,
-    pinchCurlHi: 0.65,
+    pinchRatioHi: 0.65, // 真实两指捏 2D ratio 多在 0.15~0.55，原计划 0.25~0.05 会让 force 恒≈0
+    pinchRatioLo: 0.35,
+    pinchRatioWeight: 0.85,
+    pinchCurlWeight: 0.15,
+    pinchCurlLo: 0,
+    pinchCurlHi: 0.3,
     grabLo: 0.65,
     grabHi: 0.95,
     smooth: 0.6, // 指数平滑系数（每帧）
