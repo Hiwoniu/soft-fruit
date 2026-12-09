@@ -17,13 +17,13 @@ test('原版页面打开：canvas 非空白、无报错、外部请求为零', a
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', e => errors.push(String(e)));
   await page.route('**/*', r => { const u = r.request().url(); if (u.startsWith(baseURL) || u.startsWith('data:') || u.startsWith('blob:')) return r.continue(); external.push(u); return r.abort(); });
-  await page.goto('/index.html'); await page.click('button[data-toy="crisp"]'); await page.waitForTimeout(3000);
+  await page.goto('index.html'); await page.click('button[data-toy="crisp"]'); await page.waitForTimeout(3000);
   expect(await variance(page)).toBeGreaterThan(50);
   expect(external).toEqual([]); expect(errors).toEqual([]);
 });
 test('G6：鼠标按压/拖动不报错', async ({ page }) => {
   const errors = []; page.on('pageerror', e => errors.push(String(e)));
-  await page.goto('/index.html'); await page.click('button[data-toy="crisp"]'); await page.waitForTimeout(2000);
+  await page.goto('index.html'); await page.click('button[data-toy="crisp"]'); await page.waitForTimeout(2000);
   const box = await page.locator('canvas#stage').boundingBox();
   const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
   await page.mouse.move(cx, cy); await page.mouse.down(); await page.mouse.move(cx + 40, cy + 20, { steps: 8 }); await page.waitForTimeout(500); await page.mouse.up();

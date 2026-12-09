@@ -38,3 +38,4 @@
 
 ## 遗留
 - WebKit 的 e2e 在后续阶段补跑。
+- G5/A0.2 线上：BASE_URL=https://hiwoniu.github.io/soft-fruit/ 跑同一冒烟测试，2/2 通过。
