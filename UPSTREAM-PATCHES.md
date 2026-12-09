@@ -32,3 +32,5 @@
 | 26 | `FLUIDS` / `fluidProfile` | 新增 `FLUIDS.water`（低粘自由飞溅水滴，`mcIso:0.42` 让单滴也能被 Marching Cubes 提取成水珠），`fluidProfile` 加兜底 | 葡萄/橘子汁液飞溅粒子渲染 |
 | 27 | `waxReset` / `shellUpdate` + `peel*` | 橘子（`peelPlates:10`）：不透明厚果皮；`pinch` 外拉超阈值整片 3D 掀起外翻跟随触点（35% 固定种子概率连带邻片 1~2 小碎片），松手或拉远受重力翻滚掉落，`peeled` 递增；`grab` 不剥皮 | A5.8 橘子整片剥皮、A5.4 握拳不误剥/误爆 |
 | 28 | `squishy`（阶段 5 扩展） | 新增 `setSoftness/getSoftness/canBurst/burst/respawn`；鼠标用力长按葡萄 0.35s 也可爆开；爆开/撕开/剥完静置 3.0s 墙钟自动 `respawn()`；`state()` 补齐 `name/softness/peeled/peelTotal/fallenShards/totalShards/burst/burstDir/burstScreenDir/burstTotal/burstEvents/torn/particleCount` | A5.1–A5.12 |
+| 29 | `renderer.setPixelRatio` / `key.shadow.mapSize` | 手输入模式 DPR 封顶 2（原版 3），阴影贴图 512×512（原版 2048×2048） | 阶段 6：减轻 iPhone 高分屏 GPU 与软渲染负担，保证稳定 ≥30fps |
+| 30 | `GOV / PERF / governSubsteps / advance / squishy` | 新增物理子步数自适应调速器（`curSubsteps` 默认 6，帧率低于 `minFps` 自动逐级降为 `4 → 3 → 2`，充裕时回升；<4 步时加强刚度系数与速度夹紧防爆）；`PERF` 改用真实墙钟帧间隔 `rawDt` 统计 `fps` 与 `substeps`；暴露 `squishy.setPerfGovernor` / `getPerfGovernor` / `state().substeps` | 阶段 6（A6.1 / A6.2） |

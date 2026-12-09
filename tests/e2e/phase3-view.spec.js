@@ -64,11 +64,19 @@ test('A3.7 画面：默认俯视无摄像头画面，有手影与光圈；debug 
   await page3.screenshot({ path: shot('A3.7-debug.png') });
   const box = await page3.evaluate(() => {
     const vp = { w: innerWidth, h: innerHeight };
-    const cands = [...document.querySelectorAll('video, canvas')].filter((e) => e.id !== 'stage').map((e) => { const r = e.getBoundingClientRect(); return { tag: e.tagName, x: r.x, y: r.y, w: r.width, h: r.height }; }).filter((r) => r.w > 20 && r.h > 20);
+    const cands = [...document.querySelectorAll('video, canvas')].filter((e) => e.id !== 'stage').map((e) => {
+      const r = e.getBoundingClientRect();
+      const pr = e.parentElement ? e.parentElement.getBoundingClientRect() : r;
+      return { tag: e.tagName, x: r.x, y: r.y, w: r.width, h: r.height, px: pr.x, py: pr.y, pw: pr.width, ph: pr.height };
+    }).filter((r) => r.w > 20 && r.h > 20);
     return { vp, cands };
   });
   report('A3.7-debug-elements', box);
-  const corner = box.cands.find((r) => r.w < box.vp.w * 0.6 && r.h < box.vp.h * 0.6 && ((r.x + r.w / 2) < box.vp.w * 0.35 || (r.x + r.w / 2) > box.vp.w * 0.65) && ((r.y + r.h / 2) < box.vp.h * 0.35 || (r.y + r.h / 2) > box.vp.h * 0.65));
+  const corner = box.cands.find((r) =>
+    r.w < box.vp.w * 0.6 && r.h < box.vp.h * 0.6 &&
+    (r.px < 30 || r.px + r.pw > box.vp.w - 30) &&
+    (r.py < 80 || r.py + r.ph > box.vp.h - 80),
+  );
   expect(corner, 'debug=1 时角落应有摄像头小窗').toBeTruthy();
   expect(errs3).toEqual([]);
   await page3.close();

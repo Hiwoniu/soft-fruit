@@ -39,3 +39,6 @@
 2026-12-10 | 阶段5正式模式：无 ?classic=1 参数时默认进入俯视桌面水果模式（缺省玩具 grape），?classic=1 保留原版 30 个捏捏首页菜单 | 满足 1.4/5.4 正式入口与 G6 原版兼容 | index.html
 2026-12-10 | 柔软度 0~100 采用对数 kShape(950→160→22) + damp(14→30→340) + softDepthScale(0.26→0.85→1.15) + SLS 黏弹记忆(u>0.55 时按压暂时印入 q 并以 ~1.5s 时间常数回弹至 q0，press 相对 q0 计算) | 同时满足 A5.1(100 峰值≥1.5×0 且恢复更慢)、A5.7(桃子松手 1s 留指印>0.1) 与 3s 内自然回弹 | index.html
 2026-12-10 | 橘子剥皮采用完整方案（不走降级）：10 大片果皮在 pinch 外拉过阈值(世界>0.16 或屏幕>22px)时整片 3D 掀起外翻跟随触点（35% 固定种子概率连带邻片 1~2 小碎片），松手或拉远受重力掉落，grab 握拳不剥皮不误爆 | 满足 A5.8 整片掀起与 A5.4 不误爆 | index.html
+2026-12-10 | 阶段6 认手性能架构：摄像头请求 ideal 640×480 且 tracker 统一经离屏 canvas 降采样到宽度 ≤ 640px 送入 MediaPipe；主线程宏任务非阻塞解耦调度（推理未完跳过新帧、渲染继续沿用最近一帧结果），未启用 Web Worker OffscreenCanvas | 规避部分 iOS Safari Worker WebGL 兼容性风险并兼顾竖屏精度与渲染流畅度 | src/hand/sources.js、src/hand/tracker.js、src/input.js
+2026-12-10 | 物理子步数自适应降级：默认 curSubsteps=6，暴露 squishy.setPerfGovernor({enabled,minFps:28,fixedSubsteps})，帧率低于 minFps 持续 4 帧逐级降为 4→3→2（保底 2 步并开启速度夹紧防爆），充裕时缓步回升；手模式 DPR 封顶 2、阴影贴图 512 | 满足计划 6.1 与 A6.2 自动降级回升帧率，减轻 iPhone GPU 负担 | index.html
+2026-12-10 | 阶段6 演示录屏 scripts/record-demo.mjs：用本机 Chrome + ?input=video 依次录制 V07/V05(葡萄定向爆浆+滑块)、V04/V06(桃子留指印拖动+双手拉扯撕裂喷汁)、V03+orange-peel(橘子整片剥完10片皮并捏爆)，VP8 规范化封装输出 reports/demo.webm（89.76s，7.18MB，420x840） | 满足 A6.3 时长 60~120s、三水果齐备、体积适中可随仓库推送 | scripts/record-demo.mjs, reports/demo.webm

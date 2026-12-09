@@ -241,6 +241,10 @@ const TOOLS = {
   grab:  { r: 0.17, maxDepth: 1.00, floor: 0.06, rate: 4.5, grip: 1, spread: 0.95, sink: 0.46, hand: 1.9, fingers: 5, handReach: 2.2 },
 };
 const SUBSTEPS = 6, GRAVITY = 6, K_ANCHOR = 150, FINGER_SPEED = 9;
+// [阶段6] 物理子步数自适应降级（默认 6 步，帧率不足时逐级降为 4 → 3 → 2，帧率充裕时缓步回升）
+const SUBSTEP_RUNGS = [2, 3, 4, 6];
+let curSubsteps = SUBSTEPS;
+const GOV = { enabled: true, minFps: 28, fixedSubsteps: null, explicit: false, emaDt: 1 / 60, emaWork: 4, warmup: 8, lowStreak: 0, highStreak: 0, cooldown: 0 };
 const coarse = matchMedia('(pointer: coarse)').matches;
 // [阶段5 正式模式] 无 ?classic=1 即进入俯视水果桌面模式（默认 grape）；?classic=1 保留原版 30 捏捏菜单
 const QS = new URLSearchParams(location.search);
@@ -254,7 +258,7 @@ let softnessVal = 50, softDepthScale = 1, softOverride = false, softInitApplied 
 /* ───────────────────────── 渲染基础 ───────────────────────── */
 const canvas = document.getElementById('stage');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 3));      // 手机屏幕的像素密度常常是 3 倍；以前封顶在 2 倍，画面是放大显示的，所以发糊
+renderer.setPixelRatio(Math.min(devicePixelRatio, HAND ? 2 : 3));      // [阶段6] 手输入模式封顶 2 倍像素比，减轻 iPhone 3x 高分屏 GPU 负担
 renderer.toneMapping = THREE.NeutralToneMapping;
 renderer.toneMappingExposure = 1.05;
 renderer.shadowMap.enabled = true;
@@ -272,7 +276,7 @@ camera.position.set(0, 1.9, 5.9);
 const key = new THREE.DirectionalLight(0xfff4ea, 2.2);
 key.position.set(-2.5, 5, 3.5);
 key.castShadow = true;
-key.shadow.mapSize.set(2048, 2048);
+key.shadow.mapSize.set(HAND ? 512 : 2048, HAND ? 512 : 2048);      // [阶段6] 手输入模式降低阴影贴图开销，提升移动端与软渲染帧率
 Object.assign(key.shadow.camera, { left: -3, right: 3, top: 3, bottom: -3, near: 1, far: 12 });
 key.shadow.bias = -0.0004; key.shadow.normalBias = 0.03; key.shadow.radius = 5;
 scene.add(key);
@@ -439,7 +443,7 @@ function substep(h) {
 
   // 2) 形状匹配 + 把整体轻轻拉回托盘中心
   if (feel.fixed && !handDrag) { cx = 0; cy = restCY; cz = 0; }   // 黏土坐在原地：手指推它、捏着往上提，它都只是局部变形，不会整个被推走或拎起来
-  const a = Math.min(1, feel.kShape * h2), an = handDrag ? 0 : (feel.anchor ?? K_ANCHOR) * h2;
+  const a = Math.min(curSubsteps < 4 ? 0.78 : 1, feel.kShape * h2), an = handDrag ? 0 : (feel.anchor ?? K_ANCHOR) * h2;
   const ax = -cx * an, az = -cz * an;
   for (let i = 0; i < n3; i += 3) {
     pos[i]   += a * (cx + q[i]   - pos[i])   + ax;
@@ -559,7 +563,7 @@ function substep(h) {
   const ih = 1 / h;
   for (let i = 0; i < n3; i += 3) {
     vel[i] = (pos[i] - prev[i]) * ih; vel[i+1] = (pos[i+1] - prev[i+1]) * ih; vel[i+2] = (pos[i+2] - prev[i+2]) * ih;
-    if (handActive) { const v2 = vel[i]*vel[i] + vel[i+1]*vel[i+1] + vel[i+2]*vel[i+2]; if (!(v2 < 1600)) { const k = v2 > 0 && isFinite(v2) ? 40 / Math.sqrt(v2) : 0; vel[i] *= k; vel[i+1] *= k; vel[i+2] *= k; } }      // [手输入补丁] 双手拉扯防爆：速度夹紧
+    if (handActive || curSubsteps < SUBSTEPS) { const v2 = vel[i]*vel[i] + vel[i+1]*vel[i+1] + vel[i+2]*vel[i+2]; if (!(v2 < 1600)) { const k = v2 > 0 && isFinite(v2) ? 40 / Math.sqrt(v2) : 0; vel[i] *= k; vel[i+1] *= k; vel[i+2] *= k; } }      // [手输入补丁] 双手拉扯防爆：速度夹紧
     vx += vel[i]; vy += vel[i+1]; vz += vel[i+2];
   }
   vx /= N; vy /= N; vz /= N;
@@ -1213,18 +1217,62 @@ addEventListener('resize', resize); resize();
 let last = performance.now();
 let playing = false;
 const frameCbs = [];
-const PERF = { a: [], push(p, r, dt) { this.a.push([p, r, dt]); if (this.a.length > 120) this.a.shift(); },
-  avg() { const n = this.a.length || 1, s = this.a.reduce((x, v) => [x[0] + v[0], x[1] + v[1], x[2] + v[2]], [0, 0, 0]); return { physicsMs: s[0] / n, renderMs: s[1] / n, fps: s[2] > 0 ? n / s[2] : 0 }; } };
+const PERF = {
+  a: [],
+  push(p, r, rawDt, sub) { this.a.push([p, r, rawDt, sub]); if (this.a.length > 120) this.a.shift(); },
+  reset() { this.a.length = 0; },
+  avg() {
+    const n = this.a.length;
+    if (!n) return { physicsMs: 0, renderMs: 0, fps: 0, substeps: curSubsteps, avgSubsteps: curSubsteps };
+    let sp = 0, sr = 0, sdt = 0, ssub = 0;
+    for (let i = 0; i < n; i++) { const v = this.a[i]; sp += v[0]; sr += v[1]; sdt += v[2]; ssub += v[3]; }
+    return { physicsMs: +(sp / n).toFixed(3), renderMs: +(sr / n).toFixed(3), fps: +(sdt > 0 ? n / sdt : 0).toFixed(2), substeps: curSubsteps, avgSubsteps: +(ssub / n).toFixed(2) };
+  },
+};
+function governSubsteps(rawDt, workMs) {
+  if (GOV.fixedSubsteps != null) { curSubsteps = GOV.fixedSubsteps; return; }
+  if (!GOV.enabled) return;
+  if (GOV.warmup > 0) { GOV.warmup--; GOV.emaDt = Math.min(0.1, rawDt); GOV.emaWork = Math.min(30, workMs); return; }
+  const cdt = Math.min(0.35, rawDt);
+  GOV.emaDt += (cdt - GOV.emaDt) * 0.2;
+  GOV.emaWork += (Math.min(200, workMs) - GOV.emaWork) * 0.22;
+  if (GOV.cooldown > 0) { GOV.cooldown--; return; }
+  const emaFps = 1 / Math.max(1e-4, GOV.emaDt);
+  const cpuBottlenecked = GOV.explicit || GOV.emaWork > 13.5;
+  if (emaFps < GOV.minFps && cpuBottlenecked) {
+    GOV.lowStreak++; GOV.highStreak = 0;
+    if (GOV.lowStreak >= 4) {
+      GOV.lowStreak = 0;
+      const idx = SUBSTEP_RUNGS.indexOf(curSubsteps);
+      if (idx > 0) { curSubsteps = SUBSTEP_RUNGS[idx - 1]; GOV.cooldown = 2; }
+      else if (idx < 0 && curSubsteps > 2) { curSubsteps = Math.max(2, curSubsteps - 2); GOV.cooldown = 2; }
+    }
+  } else if (emaFps > GOV.minFps + 14) {
+    GOV.highStreak++; GOV.lowStreak = 0;
+    if (GOV.highStreak >= 20) {
+      GOV.highStreak = 0;
+      const idx = SUBSTEP_RUNGS.indexOf(curSubsteps);
+      if (idx >= 0 && idx < SUBSTEP_RUNGS.length - 1) { curSubsteps = SUBSTEP_RUNGS[idx + 1]; GOV.cooldown = 8; }
+      else if (curSubsteps < SUBSTEPS) { curSubsteps = Math.min(SUBSTEPS, curSubsteps + 1); GOV.cooldown = 8; }
+    }
+  } else {
+    if (GOV.lowStreak > 0) GOV.lowStreak--;
+    if (GOV.highStreak > 0) GOV.highStreak--;
+  }
+}
 function frame(now) {
   if (!playing) { last = now; requestAnimationFrame(frame); return; }      // 在首页时不模拟、不渲染
-  const dt = Math.min((now - last) / 1000, 1 / 30); last = now;
+  const rawDt = Math.max(0.0005, Math.min(1.0, (now - last) / 1000));
+  const dt = Math.min(rawDt, 1 / 30); last = now;
   const t0 = performance.now();
   if (!window.__manual) advance(dt);        // __manual：自动测试时由脚本自己一步步推进，不受浏览器给后台标签页降速的影响
   const t1 = performance.now();
   controls.update(); hintTick(now);
   renderer.render(scene, camera);
-  PERF.push(t1 - t0, performance.now() - t1, dt); if (!window.__frameN) window.__frameN = 0; window.__frameN++;
+  PERF.push(t1 - t0, performance.now() - t1, rawDt, curSubsteps);
+  if (!window.__frameN) window.__frameN = 0; window.__frameN++;
   for (const fn of frameCbs) { try { fn(dt); } catch (err) { console.error(err); } }      // [手输入补丁] squishy.onFrame
+  governSubsteps(rawDt, performance.now() - t0);
   requestAnimationFrame(frame);
 }
 /* [手输入补丁] 双手：拉伸度 / 拉断 / 防爆 */
@@ -1282,8 +1330,8 @@ function advance(dt) {
       if (k === 3) slimeAcc = 0;
       slimeSurface();
     } else {
-      const h = dt / SUBSTEPS;
-      for (let s = 0; s < SUBSTEPS; s++) substep(h);
+      const steps = curSubsteps, h = dt / steps;
+      for (let s = 0; s < steps; s++) substep(h);
       faceU.faceMix.value += ((deepest > 0.12 ? 1 : 0) - faceU.faceMix.value) * (1 - Math.exp(-14 * dt));
       syncMesh();
       if (TOYS[toyName].wax) { if (TOYS[toyName].peelPlates) peelUpdate(dt); else { kneadUpdate(dt, activity); waxUpdate(dt); } }
@@ -3540,6 +3588,7 @@ function loadToy(name) {
   if (toy.wax) waxReset();
   peelReset();
   syncMesh();
+  last = performance.now(); PERF.reset(); if (GOV.fixedSubsteps == null) curSubsteps = SUBSTEPS; GOV.warmup = 6; GOV.lowStreak = 0; GOV.highStreak = 0;
   if (toy.beads) beadsUpdate();
   if (toy.fizz) { fizzReset(); fizzUpdate(0); }
   if (toy.soap) { soapReset(); soapUpdate(0); }
@@ -3753,6 +3802,7 @@ window.squishy = {
       torn: TORN.active, tornCount: ST.torn,
       particleCount: pCount,
       guardCount, deform: deformMax(),
+      substeps: curSubsteps,
       touches: out, centroid: toyCentroid(), shape: { extent: shapeExtent() }, zoom: camera.zoom, mode: this.mode,
     };
   },
@@ -3869,6 +3919,24 @@ window.squishy = {
     const A = TOYS[toyName].fluid ? sp : pos, n = (TOYS[toyName].fluid ? SL.n : N) * 3;
     for (let i = 0; i < n; i++) { const v = A[i]; if (!(v > -12 && v < 12)) return false; }
     return true;
+  },
+  setPerfGovernor({ enabled, minFps, fixedSubsteps, substeps, resetPerf = true } = {}) {
+    GOV.explicit = true;
+    if (enabled !== undefined) GOV.enabled = !!enabled;
+    if (Number.isFinite(minFps) && minFps > 0) GOV.minFps = +minFps;
+    if (fixedSubsteps !== undefined) {
+      GOV.fixedSubsteps = (fixedSubsteps === null || fixedSubsteps === false)
+        ? null
+        : Math.max(2, Math.min(12, Math.round(+fixedSubsteps || SUBSTEPS)));
+      curSubsteps = GOV.fixedSubsteps ?? SUBSTEPS;
+    }
+    if (Number.isFinite(substeps)) curSubsteps = Math.max(2, Math.min(12, Math.round(+substeps)));
+    GOV.lowStreak = 0; GOV.highStreak = 0; GOV.cooldown = 0; GOV.warmup = 2;
+    if (resetPerf) PERF.reset();
+    return { enabled: GOV.enabled, minFps: GOV.minFps, fixedSubsteps: GOV.fixedSubsteps, substeps: curSubsteps };
+  },
+  getPerfGovernor() {
+    return { enabled: GOV.enabled, minFps: GOV.minFps, fixedSubsteps: GOV.fixedSubsteps, substeps: curSubsteps };
   },
   perf() { return PERF.avg(); },
   errors() { return window.__pageErrors.slice(); },

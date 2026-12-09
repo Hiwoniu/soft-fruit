@@ -1,4 +1,4 @@
-// window.__fruitTest（仅 ?test=1）：供 Playwright 读状态（阶段 3 + 阶段 4 + 阶段 5 完整字段透传）。
+// window.__fruitTest（仅 ?test=1）：供 Playwright 读状态（阶段 3~6 完整字段透传）。
 // ctx: { events():[], frameIndex():number, replayDone():bool, ready:Promise, perfFrame():{trackMs,fps}, grabs():[] }
 
 export function installTestApi(ctx) {
@@ -22,7 +22,7 @@ export function installTestApi(ctx) {
           name: null, toy: null, maxPress: 0, stretch: 1, softness: 50,
           peeled: 0, peelTotal: 0, fallenShards: 0, totalShards: 0,
           burst: false, burstDir: null, burstScreenDir: null, burstTotal: 0, burstEvents: [],
-          torn: false, tornCount: 0, particleCount: 0, touches: [],
+          torn: false, tornCount: 0, particleCount: 0, substeps: 6, touches: [],
         };
       }
       const toy = s.toy ?? s.name ?? null;
@@ -44,10 +44,22 @@ export function installTestApi(ctx) {
         torn: !!s.torn,
         tornCount: s.tornCount ?? 0,
         particleCount: s.particleCount ?? 0,
+        substeps: s.substeps ?? sq()?.perf?.()?.substeps ?? 6,
         ...s,
       };
     },
-    perf: () => { const f = ctx.perfFrame?.() ?? {}, q = sq()?.perf?.() ?? {}; return { trackMs: f.trackMs ?? 0, physicsMs: 0, renderMs: 0, fps: f.fps ?? 0, ...q }; },
+    perf: () => {
+      const f = ctx.perfFrame?.() ?? {};
+      const q = sq()?.perf?.() ?? {};
+      const s = st();
+      return {
+        trackMs: f.trackMs ?? 0,
+        physicsMs: q.physicsMs ?? 0,
+        renderMs: q.renderMs ?? 0,
+        fps: q.fps ?? f.fps ?? 0,
+        substeps: q.substeps ?? s?.substeps ?? 6,
+      };
+    },
     errors: () => {
       const pageErrs = sq()?.errors?.() ?? window.__pageErrors ?? [];
       return [...new Set([...pageErrs, ...errors])];

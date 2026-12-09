@@ -32,7 +32,7 @@ export class CameraSource {
     if (!navigator.mediaDevices?.getUserMedia) throw new SourceError('unsupported', '此浏览器不支持摄像头 API');
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: this.facing, width: 1280, height: 720 }, audio: false });
+        video: { facingMode: this.facing, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
     } catch (e) {
       if (e.name === 'NotAllowedError' || e.name === 'SecurityError') throw new SourceError('denied', '没有摄像头权限，请在浏览器设置里允许');
       if (e.name === 'NotFoundError' || e.name === 'OverconstrainedError') throw new SourceError('nodevice', '没有找到可用的摄像头');
@@ -87,9 +87,11 @@ export class VideoFileSource {
       if (this._stop) return;
       onFrame({ image: v, t: (meta?.mediaTime ?? v.currentTime) * 1000 });
       if (v.ended) { this.onended?.(); return; }
-      v.requestVideoFrameCallback(tick);
+      if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(tick);
+      else requestAnimationFrame((ts) => tick(ts, null));
     };
-    v.requestVideoFrameCallback(tick);
+    if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(tick);
+    else requestAnimationFrame((ts) => tick(ts, null));
   }
   stop() { this._stop = true; this.element.pause(); }
 }

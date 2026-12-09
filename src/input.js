@@ -1,5 +1,6 @@
-// 手输入总装（阶段 5 正式模式）：
-// 输入源 → (tracker) → gestures → bridge → window.squishy；虚拟手影；水果 HUD (ui.js)；?debug 小窗；?test=1 → __fruitTest。
+// 手输入总装（阶段 5 + 阶段 6 性能解耦）：
+// 输入源 → (tracker 640px 降采样 + 非阻塞解耦推理) → gestures → bridge → window.squishy；
+// 虚拟手影；水果 HUD (ui.js)；?debug 小窗（含 trackMs/physicsMs/renderMs/fps/substeps）；?test=1 → __fruitTest。
 // - ?classic=1 时完全不启动（保持原版 30 个捏捏菜单）。
 // - 无参数正式模式下：挂载水果 HUD，并默认尝试前置摄像头；摄像头不可用/被拒绝时绝不 console.error，
 //   也不加载 MediaPipe wasm/task，自动显示「摄像头未开启，已退回触摸/鼠标操作」并保持鼠标/触摸可用（A5.12 + A0.3）。
@@ -27,11 +28,17 @@ async function waitSquishy(ms = 8000) {
 
 async function main() {
   if (isClassic) return;
-  const state = { events: [], frameIndex: 0, replayDone: false, trackMs: 0, fps: 0, bridge: null };
+  const trackMsHist = []; // 最近 120 帧 MediaPipe 推理耗时（ms）；landmarks 模式下为空，均值为 0
+  const avgTrackMs = () => (trackMsHist.length ? trackMsHist.reduce((a, b) => a + b, 0) / trackMsHist.length : 0);
+  const state = { events: [], frameIndex: 0, replayDone: false, fps: 0, bridge: null };
   let resolveReady; const ready = new Promise((r) => (resolveReady = r));
   if (wantTest) installTestApi({
-    ready, events: () => state.events, frameIndex: () => state.frameIndex, replayDone: () => state.replayDone,
-    grabs: () => state.bridge?.grabs ?? [], perfFrame: () => ({ trackMs: state.trackMs, fps: state.fps }),
+    ready,
+    events: () => state.events,
+    frameIndex: () => state.frameIndex,
+    replayDone: () => state.replayDone,
+    grabs: () => state.bridge?.grabs ?? [],
+    perfFrame: () => ({ trackMs: avgTrackMs(), fps: state.fps }),
   });
 
   try {
@@ -95,21 +102,27 @@ async function main() {
     let dbg = null;
     if (params.get('debug') === '1') {
       dbg = document.createElement('div');
-      dbg.style.cssText = 'position:fixed;right:8px;top:56px;z-index:60;background:rgba(0,0,0,.6);color:#9f9;font:11px monospace;padding:4px;border-radius:6px;pointer-events:none';
+      dbg.style.cssText = 'position:fixed;right:8px;top:56px;z-index:60;background:rgba(0,0,0,.65);color:#9f9;font:11px/1.35 monospace;padding:5px 6px;border-radius:6px;pointer-events:none';
       const c = document.createElement('canvas'); const cw = vw >= vh ? 160 : 90; c.width = cw; c.height = Math.round(cw * vh / vw); c.style.display = 'block';
-      const t = document.createElement('pre'); t.style.cssText = 'margin:2px 0 0;white-space:pre-wrap';
+      const t = document.createElement('pre'); t.style.cssText = 'margin:3px 0 0;white-space:pre-wrap';
       dbg.append(c, t); document.body.appendChild(dbg); dbg._c = c; dbg._t = t;
     }
 
     const lastPos = new Map();
     const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+    let lastFrame = null;
+
     const onFrame = (frame) => {
+      lastFrame = frame;
       if (frame.hands?.length) ui?.notifyHandDetected();
+      if (frame.trackMs != null) {
+        trackMsHist.push(frame.trackMs);
+        if (trackMsHist.length > 120) trackMsHist.shift();
+      }
       const evs = engine.feed(frame);
       const nowT = performance.now();
       if (state._last) state.fps = 0.9 * (state.fps || 30) + 0.1 * 1000 / Math.max(1, nowT - state._last);
       state._last = nowT;
-      if (frame.trackMs != null) state.trackMs = frame.trackMs;
       for (const ev of evs) {
         state.events.push(ev);
         const isStart = ev.type === 'pinchstart' || (ev.type === 'grabstart' && !ev.from);
@@ -137,10 +150,30 @@ async function main() {
       render(frame);
     };
 
+    function renderDebugStats(hs) {
+      if (!dbg) return;
+      const g = dbg._c.getContext('2d');
+      g.fillStyle = '#111'; g.fillRect(0, 0, dbg._c.width, dbg._c.height);
+      if (source.element && source.kind !== 'landmarks') {
+        g.save();
+        if (source.mirrored) { g.translate(dbg._c.width, 0); g.scale(-1, 1); }
+        try { g.drawImage(source.element, 0, 0, dbg._c.width, dbg._c.height); } catch {}
+        g.restore();
+      }
+      g.fillStyle = '#fb0';
+      hs.forEach((h) => h.lm.forEach((q) => g.fillRect(q.x * dbg._c.width - 1, q.y * dbg._c.height - 1, 2, 2)));
+      const qp = squishy.perf?.() ?? {};
+      const st = squishy.state?.() ?? {};
+      const subs = qp.substeps ?? st.substeps ?? 6;
+      const pLine = `fps ${(qp.fps || state.fps || 0).toFixed(0)} sub ${subs}\ntrack ${avgTrackMs().toFixed(1)}ms phys ${(qp.physicsMs || 0).toFixed(1)}ms rend ${(qp.renderMs || 0).toFixed(1)}ms`;
+      const hLine = engine.snapshot().map((s) => `#${s.handId} ${s.state} r${s.ratio.toFixed(2)} c${s.curl.toFixed(2)} f${s.force.toFixed(2)}`).join('\n');
+      dbg._t.textContent = `frame ${state.frameIndex}\n${pLine}${hLine ? '\n' + hLine : ''}`;
+    }
+
     function render(frame) {
       const snap = engine.snapshot().filter((s) => s.state !== 'idle');
       const aspect = vh / vw;
-      const hs = (frame.hands || []).map((h) => {
+      const hs = (frame?.hands || []).map((h) => {
         const lm = h.landmarks, P = (i) => lm[i];
         const cx = (P(0).x + P(5).x + P(9).x + P(17).x) / 4, cy = (P(0).y + P(5).y + P(9).y + P(17).y) / 4;
         const pw = Math.hypot(P(5).x - P(17).x, (P(5).y - P(17).y) * aspect);
@@ -162,22 +195,58 @@ async function main() {
       });
       shadow.update(out);
       ui?.sync();
-      if (dbg) {
-        const g = dbg._c.getContext('2d'); g.fillStyle = '#111'; g.fillRect(0, 0, dbg._c.width, dbg._c.height);
-        g.fillStyle = '#fb0';
-        hs.forEach((h) => h.lm.forEach((q) => g.fillRect(q.x * dbg._c.width - 1, q.y * dbg._c.height - 1, 2, 2)));
-        dbg._t.textContent = `frame ${state.frameIndex}\n` + engine.snapshot().map((s) => `#${s.handId} ${s.state} r${s.ratio.toFixed(2)} c${s.curl.toFixed(2)} f${s.force.toFixed(2)}`).join('\n');
-      }
+      renderDebugStats(hs);
     }
 
-    source.onended = () => {
+    // 即使认手跟不上或无新关键点帧，也在渲染帧刷新 debug 面板里的 fps / substeps（认手与渲染不强制同步，继续沿用最近一帧结果）
+    if (dbg) {
+      let dbgTick = 0;
+      squishy.onFrame?.(() => {
+        if ((++dbgTick % 10) === 0 && !lastFrame) renderDebugStats([]);
+      });
+    }
+
+    let endedHandled = false;
+    const finishReplay = () => {
+      if (endedHandled) return;
+      endedHandled = true;
       for (const ev of engine.flush()) { state.events.push(ev); bridge.handle(ev); }
       bridge.releaseAll();
       shadow.update([]);
       state.replayDone = true;
     };
-    if (source.kind === 'landmarks') source.run(onFrame);
-    else source.run(({ image, t }) => onFrame(tracker.detect(image, t)));
+
+    if (source.kind === 'landmarks') {
+      source.onended = finishReplay;
+      source.run(onFrame);
+    } else {
+      // 阶段 6（6.1）：认手与渲染解耦异步调度。
+      // 将 tracker.detect 放进宏任务（setTimeout 0）执行，不直接在渲染 rAF / rVFC 回调内阻塞渲染帧；
+      // 若上一帧推理尚未完成或同时间戳重复触发，直接跳过本帧，让 three.js 渲染继续沿用最近一帧的手势触点与手影。
+      let detecting = false;
+      let sourceEnded = false;
+      let lastVideoTime = -1;
+      source.onended = () => {
+        sourceEnded = true;
+        if (!detecting) finishReplay();
+      };
+      source.run(({ image, t }) => {
+        if (detecting) return;
+        if (source.kind === 'video' && Math.abs(t - lastVideoTime) < 1) return;
+        lastVideoTime = t;
+        detecting = true;
+        setTimeout(() => {
+          try {
+            if (!endedHandled) onFrame(tracker.detect(image, t));
+          } catch (err) {
+            console.error('tracker.detect 异常：' + (err?.message || err));
+          } finally {
+            detecting = false;
+            if (sourceEnded) finishReplay();
+          }
+        }, 0);
+      });
+    }
     resolveReady(true);
   } catch (e) {
     console.error('input.js 启动失败：' + (e?.message || e));

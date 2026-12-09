@@ -46,6 +46,8 @@ export async function createTracker({ mirrored = false, delegate = 'auto', numHa
     // image: <video>/<canvas>；t: 毫秒时间戳（VIDEO 模式要求严格递增）
     detect(image, t) {
       const w = image.videoWidth || image.width, h = image.videoHeight || image.height;
+      // 统一将送入 MediaPipe 的画面降采样到宽度 ≤ 640（且长边 ≤ 640*max(h/w,1)）：
+      // 横屏(1280×720) → 640×360，竖屏(720×1280) → 640×1138（宽度 ≤ 640，与阶段 1 提取一致且兼顾精度与速度）
       const cw = Math.min(INPUT_WIDTH, w), ch = Math.round(h * cw / w);
       if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
       ctx.drawImage(image, 0, 0, cw, ch);
