@@ -1,4 +1,4 @@
-// window.__fruitTest（仅 ?test=1）：供 Playwright 读状态（阶段 3~6 完整字段透传）。
+// window.__fruitTest（仅 ?test=1）：供 Playwright 读状态（阶段 3~6 + fruits-8 全部字段完整透传）。
 // ctx: { events():[], frameIndex():number, replayDone():bool, ready:Promise, perfFrame():{trackMs,fps}, grabs():[] }
 
 export function installTestApi(ctx) {
@@ -15,6 +15,7 @@ export function installTestApi(ctx) {
     events: () => ctx.events(),
     grabs: () => ctx.grabs?.() ?? [],
     touches: () => (st()?.touches ?? []).map((t) => ({ ...t })),
+    peelAll: () => window.squishy?.peelAll?.(),
     toyState: () => {
       const s = st();
       if (!s) {
@@ -22,7 +23,22 @@ export function installTestApi(ctx) {
           name: null, toy: null, maxPress: 0, stretch: 1, softness: 50,
           peeled: 0, peelTotal: 0, fallenShards: 0, totalShards: 0,
           burst: false, burstDir: null, burstScreenDir: null, burstTotal: 0, burstEvents: [],
-          torn: false, tornCount: 0, particleCount: 0, substeps: 6, touches: [],
+          torn: false, tornCount: 0, particleCount: 0, substeps: 6,
+          calyxRemoved: false,
+          juiceSqueezed: 0,
+          flattened: false,
+          flatRatio: 1,
+          split: false,
+          exposedSeeds: 0,
+          squirtCount: 0,
+          lastSquirtDir: null,
+          lastSquirtScreenDir: null,
+          squirtEvents: [],
+          deflation: 0,
+          cherriesBurst: null,
+          cherriesBurstCount: 0,
+          stemDropped: false,
+          touches: [],
         };
       }
       const toy = s.toy ?? s.name ?? null;
@@ -45,6 +61,20 @@ export function installTestApi(ctx) {
         tornCount: s.tornCount ?? 0,
         particleCount: s.particleCount ?? 0,
         substeps: s.substeps ?? sq()?.perf?.()?.substeps ?? 6,
+        calyxRemoved: !!s.calyxRemoved,
+        juiceSqueezed: s.juiceSqueezed ?? 0,
+        flattened: !!s.flattened,
+        flatRatio: s.flatRatio ?? 1,
+        split: !!s.split,
+        exposedSeeds: s.exposedSeeds ?? 0,
+        squirtCount: s.squirtCount ?? 0,
+        lastSquirtDir: s.lastSquirtDir ?? null,
+        lastSquirtScreenDir: s.lastSquirtScreenDir ?? null,
+        squirtEvents: s.squirtEvents ?? [],
+        deflation: s.deflation ?? 0,
+        cherriesBurst: s.cherriesBurst ?? null,
+        cherriesBurstCount: s.cherriesBurstCount ?? 0,
+        stemDropped: !!s.stemDropped,
         ...s,
       };
     },

@@ -1,15 +1,20 @@
-// 阶段 5 正式界面 HUD：
-// - 底部三个水果切换按钮（葡萄 / 桃子 / 橘子，高亮当前）
+// 正式界面 HUD（支持 8 种水果可横向滑动胶囊切换栏）：
+// - 底部 8 种水果切换胶囊栏（葡萄 / 桃子 / 橘子 / 草莓 / 香蕉 / 西瓜 / 柠檬 / 樱桃，高亮当前，小屏横向滑动并自动居中当前项）
 // - 右侧竖向柔软度滑块（0~100，实时调用 squishy.setSoftness）
-// - 右上角「再来一个」按钮（调用 squishy.respawn()）+ 声音开关
+// - 右上角「再来一个」按钮（调用 squishy.respawn()）+ 摄像头切换按钮 + 声音开关
 // - 首次打开简短引导浮层（请求摄像头权限 → 提示俯视悬手姿势；检出手或点击即关；?test=1 或 landmarks/video 模式不挡画面）
 // - 无摄像头 / 拒绝权限时显示提示「摄像头未开启，已退回触摸/鼠标操作」，露出触摸/鼠标工具并支持直接捏水果（A5.12）
 // - ?classic=1 时不挂载。
 
-const FRUITS = [
+export const FRUITS = [
   { key: 'grape', icon: '🍇', label: '葡萄', defaultSoftness: 68 },
   { key: 'peach', icon: '🍑', label: '桃子', defaultSoftness: 92 },
   { key: 'orange', icon: '🍊', label: '橘子', defaultSoftness: 45 },
+  { key: 'strawberry', icon: '🍓', label: '草莓', defaultSoftness: 78 },
+  { key: 'banana', icon: '🍌', label: '香蕉', defaultSoftness: 52 },
+  { key: 'watermelon', icon: '🍉', label: '西瓜', defaultSoftness: 64 },
+  { key: 'lemon', icon: '🍋', label: '柠檬', defaultSoftness: 16 },
+  { key: 'cherry', icon: '🍒', label: '樱桃', defaultSoftness: 74 },
 ];
 
 export function createFruitUI({
@@ -66,15 +71,22 @@ export function createFruitUI({
     }
     #fruit-dock {
       position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom));
-      transform: translateX(-50%); display: flex; gap: 6px; padding: 6px; border-radius: 999px;
+      transform: translateX(-50%); display: flex; flex-wrap: nowrap; gap: 6px; padding: 6px; border-radius: 999px;
+      max-width: calc(100vw - 24px);
+      overflow-x: auto; overflow-y: hidden;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none; -ms-overflow-style: none;
+      touch-action: pan-x;
       pointer-events: auto;
     }
+    #fruit-dock::-webkit-scrollbar { display: none; width: 0; height: 0; }
     #fruit-dock button {
-      display: flex; align-items: center; gap: 6px; padding: 9px 18px; border-radius: 999px;
-      background: transparent; border: none; font-size: 14px; font-weight: 600; color: #5b4330;
+      flex: 0 0 auto;
+      display: flex; align-items: center; gap: 5px; padding: 9px 15px; border-radius: 999px;
+      background: transparent; border: none; font-size: 13.5px; font-weight: 600; color: #5b4330;
       cursor: pointer; transition: transform .15s, background .18s, box-shadow .18s; white-space: nowrap;
     }
-    #fruit-dock button i { font-style: normal; font-size: 19px; line-height: 1; }
+    #fruit-dock button i { font-style: normal; font-size: 18px; line-height: 1; }
     #fruit-dock button.on {
       background: #fff; color: #c84b31;
       box-shadow: 0 4px 14px rgba(140, 75, 40, 0.22);
@@ -164,6 +176,7 @@ export function createFruitUI({
   const soundBtn = root.querySelector('#fruit-sound');
   const slider = root.querySelector('#fruit-softness');
   const sliderVal = root.querySelector('#fruit-softness-val');
+  const dockEl = root.querySelector('#fruit-dock');
   const dockBtns = [...root.querySelectorAll('#fruit-dock button[data-fruit]')];
   const noticeEl = root.querySelector('#fruit-camera-notice');
   const guideEl = root.querySelector('#fruit-guide');
@@ -171,13 +184,34 @@ export function createFruitUI({
   const guideOkBtn = root.querySelector('#fruit-guide-ok');
 
   let sliderDragging = false;
+  let lastActiveFruit = '';
   slider.addEventListener('pointerdown', () => { sliderDragging = true; });
   addEventListener('pointerup', () => { sliderDragging = false; }, { passive: true });
 
-  function syncFromSquishy() {
+  function scrollActiveIntoDock(activeBtn, smooth = true) {
+    if (!activeBtn || !dockEl) return;
+    try {
+      activeBtn.scrollIntoView?.({ behavior: smooth ? 'smooth' : 'auto', block: 'nearest', inline: 'center' });
+    } catch {
+      const target = activeBtn.offsetLeft - (dockEl.clientWidth - activeBtn.offsetWidth) / 2;
+      dockEl.scrollLeft = Math.max(0, target);
+    }
+  }
+
+  function syncFromSquishy(forceScroll = false) {
     const st = squishy?.state?.();
     const cur = st?.toy ?? st?.name ?? '';
-    for (const b of dockBtns) b.classList.toggle('on', b.dataset.fruit === cur);
+    let activeBtn = null;
+    for (const b of dockBtns) {
+      const isOn = b.dataset.fruit === cur;
+      b.classList.toggle('on', isOn);
+      if (isOn) activeBtn = b;
+    }
+    if (activeBtn && (forceScroll || cur !== lastActiveFruit)) {
+      const firstTime = !lastActiveFruit;
+      lastActiveFruit = cur;
+      scrollActiveIntoDock(activeBtn, !firstTime);
+    }
     if (!sliderDragging) {
       const soft = Math.round(
         Number(st?.softness ?? squishy?.getSoftness?.() ?? FRUITS.find((f) => f.key === cur)?.defaultSoftness ?? 68),
@@ -198,7 +232,7 @@ export function createFruitUI({
       const name = b.dataset.fruit;
       onBeforeSwitchFruit?.(name);
       squishy?.loadToy?.(name);
-      syncFromSquishy();
+      syncFromSquishy(true);
     });
   }
 
