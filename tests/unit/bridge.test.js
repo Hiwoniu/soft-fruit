@@ -77,8 +77,11 @@ test('阶段5：葡萄 grab 甩手高速触发 burst，且 >=350ms 后新 grabst
   // 间隔 >=350ms 后新 grabstart 先 respawn
   b.handle({ type: 'grabstart', handId: 1, x: .5, y: .5, force: .8, t: 600 });
   expect(calls.filter((c) => c[0] === 'respawn')).toHaveLength(1);
-  // 原地持续 >=220ms 也能再次爆开
-  b.handle({ type: 'grabmove', handId: 1, x: .5, y: .5, force: .95, vx: 0.02, vy: 0.01, t: 840 });
+  // 原地 force>0.6 持续 >=300ms 填满进度环并再次爆开
+  b.handle({ type: 'grabmove', handId: 1, x: .5, y: .5, force: .68, vx: 0.02, vy: 0.01, t: 750 });
+  expect(b.getBurstProgress(1)).toBeCloseTo(0.5, 2);
+  expect(calls.filter((c) => c[0] === 'burst')).toHaveLength(1);
+  b.handle({ type: 'grabmove', handId: 1, x: .5, y: .5, force: .72, vx: 0.02, vy: 0.01, t: 910 });
   expect(calls.filter((c) => c[0] === 'burst')).toHaveLength(2);
 });
 

@@ -170,7 +170,12 @@ export function createGrapeToy(THREE) {
     },
     defaultSoftness: 68,
     burstMode: 'always',
-    burstGrabThreshold: 0.70,
+    burstGrabThreshold: 0.60,
+    burstMinForce: 0.60,
+    burstHoldMs: 300,
+    burstAllowPinch: true,
+    burstPinchMinForce: 0.68,
+    burstPinchHoldMs: 320,
     juice: {
       fluid: 'water',
       color: 0x7b1458,

@@ -40,7 +40,19 @@ export function computeMetrics(lm, cfg = DEFAULT_CONFIG, tips = null) {
     const r = dist(P(t), center) / L;
     return clamp01((c.curl.rOpen - r) / (c.curl.rOpen - c.curl.rFist));
   });
-  const curl = fingerCurls.reduce((s, v) => s + v, 0) / 4;
+  let curl = fingerCurls.reduce((s, v) => s + v, 0) / 4;
+  // 真机俯视「五指合拢抓捏」（五个指尖向掌心上方聚拢成一团，透视下指尖未完全贴到掌根但五指已紧合）：
+  // 当其余三指均已明显弯曲(othersMin > 0.34，排除两指捏时中/无名/小指伸直)且五指尖聚拢半径 < 0.56×掌宽时，补偿聚拢弯曲度
+  const othersMin = Math.min(fingerCurls[1], fingerCurls[2], fingerCurls[3]);
+  if (othersMin > 0.34) {
+    const tips5 = [thumb, index, P(12), P(16), P(20)];
+    const tc = avg(tips5);
+    const spread5 = Math.max(...tips5.map((t) => dist(t, tc))) / palmWidth;
+    if (spread5 < 0.56) {
+      const bunch = clamp01((0.56 - spread5) / 0.24);
+      curl = Math.max(curl, 0.66 + 0.34 * bunch);
+    }
+  }
   return { ratio, curl, fingerCurls, palmWidth };
 }
 

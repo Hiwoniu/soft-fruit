@@ -172,7 +172,7 @@ async function main() {
     };
     if (params.get('debug') === '1') {
       dbg = document.createElement('div');
-      dbg.style.cssText = 'position:fixed;right:8px;top:56px;z-index:60;background:rgba(0,0,0,.65);color:#9f9;font:11px/1.35 monospace;padding:5px 6px;border-radius:6px;pointer-events:none';
+      dbg.style.cssText = 'position:fixed;right:8px;top:56px;max-width:calc(100vw - 16px);z-index:60;background:rgba(0,0,0,.68);color:#9f9;font:10.5px/1.35 monospace;padding:5px 7px;border-radius:6px;pointer-events:none';
       const c = document.createElement('canvas'); c.style.display = 'block';
       const t = document.createElement('pre'); t.style.cssText = 'margin:3px 0 0;white-space:pre-wrap';
       dbg.append(c, t); document.body.appendChild(dbg); dbg._c = c; dbg._t = t;
@@ -234,9 +234,18 @@ async function main() {
       const qp = squishy.perf?.() ?? {};
       const st = squishy.state?.() ?? {};
       const subs = qp.substeps ?? st.substeps ?? 6;
-      const pLine = `fps ${(qp.fps || state.fps || 0).toFixed(0)} sub ${subs}\ntrack ${avgTrackMs().toFixed(1)}ms phys ${(qp.physicsMs || 0).toFixed(1)}ms rend ${(qp.renderMs || 0).toFixed(1)}ms`;
-      const hLine = engine.snapshot().map((s) => `#${s.handId} ${s.state} r${s.ratio.toFixed(2)} c${s.curl.toFixed(2)} f${s.force.toFixed(2)}`).join('\n');
-      dbg._t.textContent = `frame ${state.frameIndex}\n${pLine}${hLine ? '\n' + hLine : ''}`;
+      const bProgPct = Math.round(((st.burstProgress ?? bridge.getBurstProgress?.() ?? 0) * 100));
+      const canB = squishy.canBurst?.() ?? false;
+      const pLine = `fps ${(qp.fps || state.fps || 0).toFixed(0)} sub ${subs} | ${st.toy || '-'} burstProg:${canB || bProgPct > 0 ? bProgPct + '%' : (st.burst ? 'BURST' : 'N/A')}\ntrack ${avgTrackMs().toFixed(1)}ms phys ${(qp.physicsMs || 0).toFixed(1)}ms rend ${(qp.renderMs || 0).toFixed(1)}ms`;
+      const snaps = engine.snapshot();
+      const hLine = snaps.length
+        ? snaps.map((s) => {
+            const hit = bridge.isHandHit?.(s.handId) ? 'YES' : 'NO';
+            const hp = Math.round((bridge.getBurstProgress?.(s.handId) ?? 0) * 100);
+            return `#${s.handId} ${s.state} hit:${hit} ratio:${s.ratio.toFixed(2)} curl:${s.curl.toFixed(2)} force:${s.force.toFixed(2)} prog:${hp}%`;
+          }).join('\n')
+        : 'hand:none hit:NO ratio:- curl:- force:0.00 prog:0%';
+      dbg._t.textContent = `frame ${state.frameIndex}\n${pLine}\n${hLine}`;
     }
 
     function render(frame) {
@@ -254,15 +263,18 @@ async function main() {
         for (const h of hs) { if (h.used) continue; const d = dist({ x: s.x, y: s.y * aspect }, h.c); if (d < bd) { bd = d; best = h; } }
         if (best) best.used = true;
         const p = toScreen(s.x, s.y);
-        out.push({ key: 'h' + s.handId, x: p.x, y: p.y, pw: best?.pw ?? 0.15, state: s.state, force: s.force });
+        const hit = bridge.isHandHit(s.handId);
+        const burstProgress = bridge.getBurstProgress(s.handId);
+        out.push({ key: 'h' + s.handId, x: p.x, y: p.y, pw: best?.pw ?? 0.15, state: s.state, force: s.force, hit, burstProgress });
       }
       hs.forEach((h, i) => {
         if (h.used) return;
         const p = toScreen(h.c.x, h.c.y / aspect);
-        out.push({ key: 'f' + i, x: p.x, y: p.y, pw: h.pw, state: 'idle', force: 0,
+        out.push({ key: 'f' + i, x: p.x, y: p.y, pw: h.pw, state: 'idle', force: 0, hit: false, burstProgress: 0,
           tips: [4, 8].map((k) => toScreen(h.lm[k].x, h.lm[k].y)) });
       });
-      shadow.update(out);
+      const fruitRadiusPx = squishy.fruitBounds?.()?.r ?? squishy.state?.()?.fruitRadiusPx ?? 0;
+      shadow.update(out, { fruitRadiusPx });
       ui?.sync();
       renderDebugStats(hs);
     }

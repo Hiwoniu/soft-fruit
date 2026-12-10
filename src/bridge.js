@@ -1,13 +1,13 @@
-// bridge：手势事件 → window.squishy 调用（阶段 3 + 阶段 5 爆开触发与自动换新）。
+// bridge：手势事件 → window.squishy 调用（阶段 3 + 阶段 5 + 真机分级攥爆与爆开进度环）。
 // 约定：事件坐标=用户视角归一化(0..1)；toScreen(x,y) 给出 {x,y} 屏幕 client 像素（mapping.js 默认不翻转）。
 // 触点 id = 'hand:<handId>'。pinchend reason:'tograb' 不 up，等同帧 grabstart(from:'pinch') → switchTool。
 // 记录每次抓取是否命中（squishy.down 返回值）：bridge.grabs。
 
 export function createBridge({ squishy, toScreen, onGrab = null }) {
-  const active = new Map(); // id -> { tool, hit, startT, hist, above70Since, above95Since, everAbove70, bursted, lastF, lastS }
+  const active = new Map(); // id -> { handId, tool, hit, startT, lastT, hist, progress, everAbove60, bursted, lastF, lastS }
   const grabs = [];         // { handId, tool, hit, t, x, y, from? }
   const pendingToGrab = new Set();
-  let lastAllReleasedT = null; // 所有命中的手控触点都释放的最近事件时间戳 t (ms)
+  let lastAllReleasedT = null;
   const idOf = (h) => 'hand:' + h;
 
   const hasAnyHit = () => {
@@ -24,8 +24,44 @@ export function createBridge({ squishy, toScreen, onGrab = null }) {
     }
   }
 
-  // CONTRACT 5.3 / 4.2：当 burst === true 且所有触点已释放 >= 350ms 时，遇到新的 grabstart 先 respawn()
-  // 返回 true 表示执行了 respawn（供 input.js 在 autoplace + down 前调用，也可由 start 兜底调用）
+  function resolveBurstSpec() {
+    if (typeof squishy.getBurstSpec === 'function') {
+      return squishy.getBurstSpec();
+    }
+    const can = !!squishy.canBurst?.();
+    if (!can) return { canBurst: false, minForce: 1, holdMs: Infinity, allowPinch: false };
+    const toy = currentToy();
+    if (toy === 'grape' || toy === 'cherry') {
+      return { canBurst: true, minForce: 0.60, holdMs: 300, allowPinch: true, pinchMinForce: 0.68, pinchHoldMs: 320 };
+    }
+    return { canBurst: true, minForce: 0.60, holdMs: 400, allowPinch: true, pinchMinForce: 0.70, pinchHoldMs: 400 };
+  }
+
+  function syncBurstProgress() {
+    let maxP = 0;
+    for (const a of active.values()) {
+      if (a.hit && !a.bursted && a.progress > maxP) maxP = a.progress;
+    }
+    squishy.setBurstProgress?.(maxP);
+    return maxP;
+  }
+
+  function getBurstProgress(handId = null) {
+    if (handId != null) {
+      const a = active.get(idOf(handId));
+      return a && a.hit ? a.progress : 0;
+    }
+    let maxP = 0;
+    for (const a of active.values()) if (a.hit && a.progress > maxP) maxP = a.progress;
+    return maxP;
+  }
+
+  function isHandHit(handId) {
+    const a = active.get(idOf(handId));
+    return !!(a && a.hit);
+  }
+
+  // 当 burst === true 且所有触点已释放 >= 350ms 时，遇到新的 grabstart 先 respawn()
   function maybeRespawnBeforeGrab(ev) {
     if (ev.type !== 'grabstart' || ev.from === 'pinch') return false;
     if (hasAnyHit()) return false;
@@ -37,26 +73,33 @@ export function createBridge({ squishy, toScreen, onGrab = null }) {
     return true;
   }
 
-  function initTrack(tool, hit, ev, s) {
+  function initTrack(handId, tool, hit, ev, s) {
     const t = ev.t ?? 0;
     const f = ev.force ?? 0;
     return {
+      handId,
       tool,
       hit,
       startT: t,
+      lastT: t,
       hist: [{ t, f }],
-      above70Since: f > 0.70 ? t : null,
-      above95Since: f > 0.95 ? t : null,
-      everAbove70: f > 0.70,
+      progress: 0,
+      everAbove60: f > 0.60,
       bursted: false,
       lastF: f,
       lastS: s,
     };
   }
 
-  function checkBurstOnMove(cur, ev, s) {
+  function checkBurstOnMove(cur, ev, s, dtMs) {
     if (!cur.hit || cur.bursted) return;
-    if (!squishy.canBurst?.()) return;
+    const spec = resolveBurstSpec();
+    if (!spec.canBurst) {
+      cur.progress = 0;
+      syncBurstProgress();
+      return;
+    }
+
     const t = ev.t ?? 0;
     const f = ev.force ?? 0;
     const vx = ev.vx ?? 0;
@@ -64,26 +107,46 @@ export function createBridge({ squishy, toScreen, onGrab = null }) {
     const spd = Math.hypot(vx, vy);
     const toy = currentToy();
 
-    // CONTRACT 5.1：忽略持续时间 < 150ms 的短暂 pinch
-    if (cur.tool === 'pinch' && t - cur.startT < 150) return;
-
-    // CONTRACT 5.2 葡萄握拳特例：toy === 'grape' && tool === 'grab'
-    if (toy === 'grape' && cur.tool === 'grab') {
-      const dur70 = cur.above70Since != null ? t - cur.above70Since : 0;
-      if (f > 0.70 && (spd >= 0.65 || dur70 >= 220)) {
-        if (squishy.burst?.({ vx, vy, clientX: s.x, clientY: s.y })) cur.bursted = true;
-      }
+    const isPinch = cur.tool === 'pinch';
+    if (isPinch && !spec.allowPinch) {
+      cur.progress = 0;
+      syncBurstProgress();
+      return;
+    }
+    // 忽略 < 150ms 的极短瞬时误捏（樱桃除外，单颗小一捏即爆）
+    if (isPinch && toy !== 'cherry' && t - cur.startT < 150) {
+      syncBurstProgress();
       return;
     }
 
-    // CONTRACT 5.2 通用爆开（两指捏 >=150ms，或橘子剥完皮后的握拳等）：
-    // 150ms 滑动窗口内从 <0.50 涨到 >0.92，或 >0.95 持续超过 400ms
+    const reqForce = isPinch ? (spec.pinchMinForce ?? spec.minForce) : spec.minForce;
+    const reqHold = Math.max(80, isPinch ? (spec.pinchHoldMs ?? spec.holdMs) : spec.holdMs);
+    const stepMs = Math.max(0, Math.min(1000, dtMs));
+
+    if (f > reqForce) {
+      cur.progress = Math.min(1, cur.progress + stepMs / reqHold);
+    } else {
+      cur.progress = Math.max(0, cur.progress - stepMs / 260);
+    }
+
+    // 快速猛攥冲击（150ms 窗口内从 <0.50 骤升至 >0.92）对易爆水果立即填满；葡萄/樱桃甩手加速也立即爆开
     let minInWin = f;
     for (const h of cur.hist) if (h.f < minInWin) minInWin = h.f;
-    const dur95 = cur.above95Since != null ? t - cur.above95Since : 0;
-    if ((f > 0.92 && minInWin < 0.50) || dur95 > 400) {
-      if (squishy.burst?.({ vx, vy, clientX: s.x, clientY: s.y })) cur.bursted = true;
+    const easyFruit = toy === 'grape' || toy === 'cherry' || reqHold <= 400;
+    const fastFlick = easyFruit && cur.tool === 'grab' && f > 0.60 && spd >= 0.65 && (t - cur.startT >= 120 || cur.progress >= 0.35);
+    const slamImpulse = easyFruit && f > 0.92 && minInWin < 0.50;
+
+    if (cur.progress >= 1 || fastFlick || slamImpulse) {
+      cur.progress = 1;
+      syncBurstProgress();
+      if (squishy.burst?.({ vx, vy, clientX: s.x, clientY: s.y })) {
+        cur.bursted = true;
+        cur.progress = 0;
+        syncBurstProgress();
+      }
+      return;
     }
+    syncBurstProgress();
   }
 
   function start(ev, tool) {
@@ -97,29 +160,31 @@ export function createBridge({ squishy, toScreen, onGrab = null }) {
         squishy.switchTool(id, 'grab');
         const f = ev.force ?? 0;
         const t = ev.t ?? 0;
+        const dtMs = Math.max(0, t - (cur.lastT ?? t));
         cur.tool = 'grab';
         cur.startT = t;
+        cur.lastT = t;
         cur.lastF = f;
         cur.lastS = s;
         cur.hist.push({ t, f });
-        if (f > 0.70) { cur.everAbove70 = true; if (cur.above70Since == null) cur.above70Since = t; }
-        if (f > 0.95 && cur.above95Since == null) cur.above95Since = t;
+        if (f > 0.60) cur.everAbove60 = true;
         squishy.setForce(id, f);
         grabs.push({ handId: ev.handId, tool, hit: true, t: ev.t, x: s.x, y: s.y, from: 'pinch' });
-        checkBurstOnMove(cur, ev, s);
+        checkBurstOnMove(cur, ev, s, dtMs);
         return;
       }
-      // 之前没抓到：用握重新试一次
     }
     if (cur?.hit) squishy.up(id);
     const hit = !!squishy.down(id, s.x, s.y, tool);
-    const track = initTrack(tool, hit, ev, s);
+    const track = initTrack(ev.handId, tool, hit, ev, s);
     active.set(id, track);
     pendingToGrab.delete(id);
     if (hit) {
       lastAllReleasedT = null;
       squishy.setForce(id, ev.force ?? 0);
-      checkBurstOnMove(track, ev, s);
+      checkBurstOnMove(track, ev, s, 0);
+    } else {
+      syncBurstProgress();
     }
     const rec = { handId: ev.handId, tool, hit, t: ev.t, x: s.x, y: s.y };
     grabs.push(rec);
@@ -129,28 +194,38 @@ export function createBridge({ squishy, toScreen, onGrab = null }) {
   function move(ev) {
     const id = idOf(ev.handId);
     const cur = active.get(id);
-    if (!cur?.hit) return;
+    if (!cur) return;
     const s = toScreen(ev.x, ev.y);
     const f = ev.force ?? 0;
     const t = ev.t ?? 0;
+    const dtMs = Math.max(0, t - (cur.lastT ?? t));
+    cur.lastT = t;
     cur.lastF = f;
     cur.lastS = s;
+
+    // 真机容差：若用户先在远处握拳再把拳头移到水果 1.5 倍半径范围内，自动补抓
+    if (!cur.hit) {
+      if (cur.tool === 'grab' && squishy.isNearFruit?.(s.x, s.y, 1.5)) {
+        const caught = !!squishy.down(id, s.x, s.y, 'grab');
+        if (caught) {
+          cur.hit = true;
+          cur.startT = t;
+          cur.progress = 0;
+          lastAllReleasedT = null;
+          squishy.setForce(id, f);
+          grabs.push({ handId: ev.handId, tool: 'grab', hit: true, t, x: s.x, y: s.y, caughtOnMove: true });
+        }
+      }
+      if (!cur.hit) return;
+    }
+
     cur.hist.push({ t, f });
     while (cur.hist.length > 1 && t - cur.hist[0].t > 155) cur.hist.shift();
-    if (f > 0.70) {
-      cur.everAbove70 = true;
-      if (cur.above70Since == null) cur.above70Since = t;
-    } else {
-      cur.above70Since = null;
-    }
-    if (f > 0.95) {
-      if (cur.above95Since == null) cur.above95Since = t;
-    } else {
-      cur.above95Since = null;
-    }
+    if (f > 0.60) cur.everAbove60 = true;
+
     squishy.move(id, s.x, s.y);
     squishy.setForce(id, f);
-    checkBurstOnMove(cur, ev, s);
+    checkBurstOnMove(cur, ev, s, dtMs);
   }
 
   function end(ev) {
@@ -158,9 +233,10 @@ export function createBridge({ squishy, toScreen, onGrab = null }) {
     const cur = active.get(id);
     if (!cur) return;
     if (ev.type === 'pinchend' && ev.reason === 'tograb') { pendingToGrab.add(id); return; }
-    // CONTRACT 5.2 ③：葡萄握拳在 force 曾 > 0.70 的情况下触发 grabend 且尚未爆开时，立即爆开
-    if (cur.hit && !cur.bursted && ev.type === 'grabend' && cur.tool === 'grab' && cur.everAbove70) {
-      if (currentToy() === 'grape' && squishy.canBurst?.()) {
+    // 葡萄/樱桃握拳在 force 曾 > 0.60 的情况下快速甩手松开（如 V07 短促猛甩）立即爆开
+    const toy = currentToy();
+    if (cur.hit && !cur.bursted && ev.type === 'grabend' && cur.tool === 'grab' && cur.everAbove60) {
+      if ((toy === 'grape' || toy === 'cherry') && squishy.canBurst?.()) {
         const s = (ev.x != null && ev.y != null) ? toScreen(ev.x, ev.y) : (cur.lastS ?? { x: 0, y: 0 });
         if (squishy.burst?.({ vx: ev.vx ?? 0, vy: ev.vy ?? 0, clientX: s.x, clientY: s.y })) cur.bursted = true;
       }
@@ -169,6 +245,7 @@ export function createBridge({ squishy, toScreen, onGrab = null }) {
     if (wasHit) squishy.up(id);
     active.delete(id);
     pendingToGrab.delete(id);
+    syncBurstProgress();
     if (wasHit && !hasAnyHit()) lastAllReleasedT = ev.t ?? performance.now();
   }
 
@@ -182,14 +259,23 @@ export function createBridge({ squishy, toScreen, onGrab = null }) {
     }
   }
 
-  // 强制释放所有触点（页面切换玩具/结束时）
   function releaseAll(t = performance.now()) {
     let hadHit = false;
     for (const [id, cur] of active) if (cur.hit) { squishy.up(id); hadHit = true; }
     active.clear();
     pendingToGrab.clear();
+    syncBurstProgress();
     if (hadHit) lastAllReleasedT = t;
   }
 
-  return { handle, releaseAll, maybeRespawnBeforeGrab, grabs, active, pendingToGrab };
+  return {
+    handle,
+    releaseAll,
+    maybeRespawnBeforeGrab,
+    getBurstProgress,
+    isHandHit,
+    grabs,
+    active,
+    pendingToGrab,
+  };
 }

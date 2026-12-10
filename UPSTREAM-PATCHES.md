@@ -35,3 +35,4 @@
 | 29 | `renderer.setPixelRatio` / `key.shadow.mapSize` | 手输入模式 DPR 封顶 2（原版 3），阴影贴图 512×512（原版 2048×2048） | 阶段 6：减轻 iPhone 高分屏 GPU 与软渲染负担，保证稳定 ≥30fps |
 | 30 | `GOV / PERF / governSubsteps / advance / squishy` | 新增物理子步数自适应调速器（`curSubsteps` 默认 6，帧率低于 `minFps` 自动逐级降为 `4 → 3 → 2`，充裕时回升；<4 步时加强刚度系数与速度夹紧防爆）；`PERF` 改用真实墙钟帧间隔 `rawDt` 统计 `fps` 与 `substeps`；暴露 `squishy.setPerfGovernor` / `getPerfGovernor` / `state().substeps` | 阶段 6（A6.1 / A6.2） |
 | 31 | `AR / squishy.setMode` | `AR` 改为可变状态并优先读取 URL `?facing=`，未传时在摄像头模式下沿用 `localStorage` 的 `soft_fruit_camera_facing`；新增 `squishy.setMode('topdown' \| 'ar')` 无刷新动态切换俯视木桌托盘与后置 AR 透明背景 | 摄像头前后置无刷新切换需求 |
+| 32 | `fruitScreenBounds / squishy.down / getBurstSpec / burst` | 新增 `fruitScreenBounds()` 计算水果屏幕半径，`squishy.down` 命中容差扩大到 `1.5×` 水果屏幕半径（握在附近即算抓住）；新增按水果分级爆开规格 `getBurstSpec()` 与 `BURST.progress`（0~1），未剥完橘子用力攥满 1s 带皮崩飞爆开、桃子等攥满 1.2s 爆开 | 真机握拳命中与分级攥爆修复 |

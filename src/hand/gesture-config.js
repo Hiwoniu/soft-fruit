@@ -18,8 +18,10 @@ export const DEFAULT_CONFIG = {
     pinchCurlWeight: 0.15,
     pinchCurlLo: 0,
     pinchCurlHi: 0.3,
-    grabLo: 0.65,
-    grabHi: 0.95,
+    // 真机握拳标定：参考 V05 九次握拳峰值(curl 中位数 ~0.99，平台期自然握紧 curl ~0.80~0.98)及真机前置俯视透视，
+    // 设 grabLo=0.55、grabHi=0.82，使刚进入 grab(0.65)即有 ~0.37 力度，正常握紧拳头(curl≥0.79)即 ≥0.90，curl≥0.82 满 1.0
+    grabLo: 0.55,
+    grabHi: 0.82,
     smooth: 0.6, // 指数平滑系数（每帧）
   },
   grabOffset: 0.3, // 握拳抓住点沿「手腕→中指根」方向偏移（手掌宽度倍数）

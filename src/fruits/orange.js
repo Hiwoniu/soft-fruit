@@ -216,7 +216,11 @@ export function createOrangeToy(THREE) {
       sheenRoughness: 0.48,
     },
     defaultSoftness: 45,
-    burstMode: 'afterPeel',
+    burstMode: 'always',
+    burstMinForce: 0.60,
+    burstHoldMs: 1000,          // 未剥完皮：握拳用力攥满 1 秒也会整颗捏爆
+    burstHoldMsAfterPeel: 350,  // 全部剥完皮后更容易捏爆
+    burstAllowPinch: false,     // 未剥完时两指捏用于剥皮，不触发爆开
     juice: {
       fluid: 'water',
       color: 0xff8c12,

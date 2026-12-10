@@ -145,7 +145,10 @@ export function createPeachToy(THREE) {
       sheenRoughness: 0.32,
     },
     defaultSoftness: 92,
-    burstMode: 'never',
+    burstMode: 'hard',
+    burstMinForce: 0.75,
+    burstHoldMs: 1200,
+    burstAllowPinch: false,
     tearThreshold: 1.8,
     juice: {
       fluid: 'cream',

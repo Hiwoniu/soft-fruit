@@ -39,6 +39,7 @@ const HOOK5 = () => {
             fallenShards: st.fallenShards ?? 0,
             totalShards: st.totalShards ?? 0,
             burst: !!st.burst,
+            burstProgress: st.burstProgress ?? 0,
             burstDir: st.burstDir ? { ...st.burstDir } : null,
             burstScreenDir: st.burstScreenDir ? { ...st.burstScreenDir } : null,
             burstTotal: st.burstTotal ?? 0,
@@ -215,27 +216,86 @@ test('A5.2 & A5.3 葡萄爆开触发与爆开方向（V07 回放）', async ({ p
   }
 });
 
-test('A5.4 不误爆：桃子/未剥完橘子在 V04/V05 不爆，葡萄在 V03 轻捏不爆', async ({ page }) => {
-  const cases = [
-    { fixture: 'V04', toy: 'peach' },
-    { fixture: 'V05', toy: 'peach' },
-    { fixture: 'V04', toy: 'orange' },
-    { fixture: 'V05', toy: 'orange' },
+test('A5.4 不误爆与分级攥爆：轻捏/短握不误爆；所有可爆水果用力攥满各自时长均能爆开，1.5倍光圈命中与进度环、debug指标生效', async ({ page }) => {
+  // 1) 不误爆校验：V03 两指轻捏在葡萄/桃子/橘子上均不爆；V05 常规短握(~0.8s)在需攥更久更狠的桃子(1.2s)上不误爆
+  const noBurstCases = [
     { fixture: 'V03', toy: 'grape' },
+    { fixture: 'V03', toy: 'peach' },
+    { fixture: 'V03', toy: 'orange' },
+    { fixture: 'V05', toy: 'peach' },
   ];
-  const summary = {};
-  for (const c of cases) {
+  const summary = { noBurst: {}, hardBurst: {} };
+  for (const c of noBurstCases) {
     const errs = collectErrors(page);
     await openFruitReplay(page, { src: `fixtures/landmarks/${c.fixture}.json`, toy: c.toy, speed: 4, autoplace: true });
     await waitDone(page);
     const { samples, state, errors } = await collect5(page);
     const anyBurst = samples.some((s) => s.burst) || (state.burstTotal ?? 0) > 0;
-    summary[`${c.toy}-${c.fixture}`] = { burstTotal: state.burstTotal ?? 0, anyBurst, peeled: state.peeled ?? 0 };
+    summary.noBurst[`${c.toy}-${c.fixture}`] = { burstTotal: state.burstTotal ?? 0, anyBurst };
     expect(anyBurst, `${c.toy} 在 ${c.fixture} 不应误爆`).toBe(false);
     expect(errors).toEqual([]);
     expect(errs).toEqual([]);
   }
+
+  // 2) 分级攥爆校验：未剥完的橘子用力攥满 1 秒即带皮爆开；桃子持续用力死攥(V04 长握 >1.2s)也能爆开
+  for (const toy of ['orange', 'peach']) {
+    const errs = collectErrors(page);
+    await openFruitReplay(page, { src: 'fixtures/landmarks/V04.json', toy, speed: 2, autoplace: true });
+    await waitDone(page);
+    const { samples, state, errors } = await collect5(page);
+    const burstTotal = Math.max(state.burstTotal ?? 0, samples.filter((s, i) => i > 0 && !samples[i - 1].burst && s.burst).length);
+    summary.hardBurst[`${toy}-V04`] = { burstTotal, maxProg: Math.max(...samples.map((s) => s.burstProgress ?? 0)) };
+    expect(burstTotal, `${toy} 在 V04 长握死攥下应能攥爆`).toBeGreaterThanOrEqual(1);
+    expect(errors).toEqual([]);
+    expect(errs).toEqual([]);
+  }
+
+  // 3) 1.5 倍水果半径命中 + 手影光圈 SVG 进度环 + ?debug=1 实时显示 ratio/curl/force/hit/burstProg
+  const errs = collectErrors(page);
+  await page.goto('index.html?input=landmarks&src=fixtures/landmarks/V05.json&toy=orange&speed=1&autoplace=1&debug=1&test=1');
+  await page.waitForFunction(() => window.__fruitTest && window.squishy, null, { timeout: 30000 });
+  await page.evaluate(() => window.__fruitTest.ready);
+
+  // 把水果放在偏离抓点 ~1.32 倍水果半径处（大于 1.0 倍几何边缘，小于 1.5 倍手影光圈抓取半径），验证仍能命中
+  const nearHitCheck = await page.evaluate(() => {
+    const fb = window.squishy.fruitBounds();
+    const hitNear = window.squishy.down('hand:99', fb.x + fb.r * 1.32, fb.y, 'grab');
+    const missFar = window.squishy.down('hand:98', fb.x + fb.r * 2.2, fb.y, 'grab');
+    window.squishy.up('hand:99');
+    window.squishy.up('hand:98');
+    return { fruitR: Math.round(fb.r), hitNear, missFar };
+  });
+  expect(nearHitCheck.hitNear, '1.32× 水果半径内握拳应判定为抓住').toBe(true);
+  expect(nearHitCheck.missFar, '2.2× 水果半径外握拳不应误命中').toBe(false);
+
+  // 等待 V05 回放进入首次握拳（~1.5s 起持续 ~0.8s，orange 需 1000ms 爆开，期间进度环从 0% 涨到 ~80%），核验进度环 SVG 与 debug 文本
+  let sawRingAndDebug = null;
+  for (let k = 0; k < 80; k++) {
+    await page.waitForTimeout(80);
+    const snap = await page.evaluate(() => {
+      const pre = document.querySelector('pre');
+      const svgs = [...document.querySelectorAll('#hand-shadow-layer .hand-burst-ring')];
+      const svg = svgs.find((s) => s.style.display !== 'none' && s.parentElement?.style.display !== 'none') || null;
+      const arc = svg ? svg.querySelector('.hand-burst-arc') : null;
+      return {
+        debugText: pre ? pre.textContent : '',
+        ringVisible: !!svg,
+        dashOffset: arc ? Number(arc.getAttribute('stroke-dashoffset')) : null,
+        burstProg: window.squishy.state().burstProgress,
+      };
+    });
+    if (snap.ringVisible && snap.burstProg > 0.15 && /hit:YES/.test(snap.debugText)) {
+      sawRingAndDebug = snap;
+      break;
+    }
+  }
+  summary.nearHitCheck = nearHitCheck;
+  summary.sawRingAndDebug = sawRingAndDebug;
   report5('A5.4', summary);
+  expect(sawRingAndDebug, '手影光圈进度环应随握拳力度填满，且 ?debug=1 显示 ratio/curl/force/hit/burstProg').not.toBeNull();
+  expect(sawRingAndDebug.debugText).toMatch(/burstProg:\d+%/);
+  expect(sawRingAndDebug.debugText).toMatch(/ratio:\d+\.\d+\s+curl:\d+\.\d+\s+force:\d+\.\d+/);
+  expect(errs).toEqual([]);
 });
 
 test('A5.5 葡萄：V05 每次握拳都触发爆开并出现汁液粒子（particleCount > 0）', async ({ page }) => {

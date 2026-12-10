@@ -3245,7 +3245,7 @@ function applySoftness(val) {
 }
 
 const JUICE = { active: false, seed: 701 };
-const BURST = { active: false, dir: null, screenDir: null, total: 0, events: [], at: 0, mouseHold: 0 };
+const BURST = { active: false, dir: null, screenDir: null, total: 0, events: [], at: 0, mouseHold: 0, progress: 0 };
 const TORN = { active: false, at: 0, idleAt: 0 };
 const PEEL = {
   total: 0, peeled: 0, seed: 907, doneIdleAt: 0,
@@ -3519,22 +3519,32 @@ function countFallenShards() {
 
 function fruitTick(dt) {
   const now = performance.now();
-  // 1) 鼠标/触摸长按用力挤压葡萄 → 触发爆开（A5.12）
-  if (toyName === 'grape' && window.squishy?.canBurst?.()) {
+  // 1) 鼠标/触摸长按用力挤压可爆水果 → 按水果各自的 holdMs 累积爆开进度并触发爆开（A5.12）
+  const bSpec = window.squishy?.getBurstSpec?.();
+  if (bSpec?.canBurst) {
     let mouseDeep = false, mx = innerWidth / 2, my = innerHeight / 2;
     for (const [, t] of touches) {
-      if (!t.hand && t.list.some(f => f.depth > f.maxDepth * 0.72)) {
+      if (!t.hand && t.list.some(f => f.depth > f.maxDepth * 0.68)) {
         mouseDeep = true; mx = t.lastScreen.x; my = t.lastScreen.y; break;
       }
     }
+    const hasHandTouch = [...touches.values()].some(t => t.hand);
     if (mouseDeep) {
       BURST.mouseHold += dt;
-      if (BURST.mouseHold >= 0.35) { BURST.mouseHold = 0; window.squishy.burst({ vx: 0, vy: 0, clientX: mx, clientY: my }); }
+      const holdSec = Math.max(0.25, (bSpec.holdMs || 350) / 1000);
+      if (!hasHandTouch) BURST.progress = Math.min(1, BURST.mouseHold / holdSec);
+      if (BURST.mouseHold >= holdSec) {
+        BURST.mouseHold = 0; BURST.progress = 0;
+        window.squishy.burst({ vx: 0, vy: 0, clientX: mx, clientY: my });
+      }
     } else {
       BURST.mouseHold = 0;
+      if (!hasHandTouch && BURST.progress > 0) BURST.progress = Math.max(0, BURST.progress - dt * 3.5);
     }
   } else {
     BURST.mouseHold = 0;
+    const hasHandTouch = [...touches.values()].some(t => t.hand);
+    if (!hasHandTouch) BURST.progress = 0;
   }
   // 2) 3.0 秒墙钟自动复原（A5.9）：爆开满 3s / 桃子撕开松手满 3s / 橘子剥完静置满 3s
   if (BURST.active && now - BURST.at >= 3000) {
@@ -3569,7 +3579,7 @@ function loadToy(name) {
   shell.visible = !!toy.wax; shellDepth.visible = false; iceStick.visible = !!toy.stick; bag.visible = !!toy.bag; beadMesh.visible = !!toy.beads && !toy.bricks && !toy.bigBeads; brickMesh.visible = !!toy.bricks; BB.mesh.visible = !!toy.bigBeads; if (toy.beads) bear.visible = false; bubMesh.visible = glitMesh.visible = !!toy.fizz; pawMesh.visible = false; for (const g of FIZZ.models || []) g.visible = false; soapMesh.visible = crumbMesh.visible = !!toy.soap; if (toy.soap) bear.visible = false; for (const m of shardMeshes) m.visible = !!toy.fizz;
   { const L = toy.bagLook || [0.16, 0.14, 1]; bag.material.color.set(toy.bagColor || 0xffffff); Object.assign(bag.material, { opacity: L[0], roughness: L[1], clearcoat: L[2], envMapIntensity: L[3] || 1, clearcoatRoughness: L[3] ? 0.02 : 0.08 }); }      // 外面那层皮：不透明度 / 粗糙度 / 清漆
   if (toy.fluid) { fluidProfile('slime'); slimeReset(); applyFeel(); return; }
-  BURST.active = false; BURST.dir = null; BURST.screenDir = null; BURST.total = 0; BURST.events.length = 0; BURST.at = 0; BURST.mouseHold = 0;
+  BURST.active = false; BURST.dir = null; BURST.screenDir = null; BURST.total = 0; BURST.events.length = 0; BURST.at = 0; BURST.mouseHold = 0; BURST.progress = 0;
   TORN.active = false; TORN.at = 0; TORN.idleAt = 0;
   ST.base = 0; ST.val = 1; ST.key = ''; ST.torn = 0;
   JUICE.active = false; JUICE.seed = 701;
@@ -3763,6 +3773,25 @@ function rayPlaneY(px, py, yPlane) {
   const k = (yPlane - ray.origin.y) / ray.direction.y;
   return k > 0 ? new THREE.Vector3(ray.origin.x + ray.direction.x * k, yPlane, ray.origin.z + ray.direction.z * k) : null;
 }
+function fruitScreenBounds() {
+  const r = canvas.getBoundingClientRect();
+  const c = toyCentroid();
+  _v3.set(c.x, c.y, c.z).project(camera);
+  const cx = r.left + (_v3.x + 1) / 2 * r.width;
+  const cy = r.top + (1 - _v3.y) / 2 * r.height;
+  const A = TOYS[toyName]?.fluid ? sp : pos;
+  const n = TOYS[toyName]?.fluid ? SL.n : N;
+  let maxD2 = 0;
+  const step = Math.max(1, Math.floor(n / 96)) * 3;
+  for (let i = 0; i < n * 3; i += step) {
+    _v3.set(A[i], A[i+1], A[i+2]).project(camera);
+    const px = r.left + (_v3.x + 1) / 2 * r.width;
+    const py = r.top + (1 - _v3.y) / 2 * r.height;
+    const d2 = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+    if (d2 > maxD2) maxD2 = d2;
+  }
+  return { x: cx, y: cy, r: Math.max(24, Math.sqrt(maxD2) || 48) };
+}
 let readyRes; const readyP = new Promise(r => readyRes = r);
 window.squishy = {
   ready: readyP,
@@ -3780,10 +3809,33 @@ window.squishy = {
     if (HAND && playing) handCam();
     return this.mode;
   },
+  fruitBounds() { return fruitScreenBounds(); },
+  isNearFruit(x, y, mult = 1.5) {
+    const b = fruitScreenBounds();
+    return Math.hypot(x - b.x, y - b.y) <= b.r * mult;
+  },
   down(id, x, y, t = 'pinch') {
     if (touches.has(id)) this.up(id);
     const prev = tool; tool = TOOLS[t] ? t : 'pinch';
-    try { onDown(fakeEv(id, x, y)); } finally { tool = prev; }
+    try {
+      onDown(fakeEv(id, x, y));
+      // 真机容差：手影光圈命中半径加大到水果半径的 1.5 倍（握拳/抓在水果附近就算抓住）
+      if (!touches.has(id)) {
+        const b = fruitScreenBounds();
+        const dist = Math.hypot(x - b.x, y - b.y);
+        if (dist <= b.r * 1.5) {
+          for (const k of [0.68, 0.42, 0.18, 0]) {
+            const sx = b.x + (x - b.x) * k;
+            const sy = b.y + (y - b.y) * k;
+            onDown(fakeEv(id, sx, sy));
+            if (touches.has(id)) {
+              onMove(fakeEv(id, x, y));
+              break;
+            }
+          }
+        }
+      }
+    } finally { tool = prev; }
     const touch = touches.get(id);
     if (touch) touch.tool = TOOLS[t] ? t : 'pinch';
     return !!touch;
@@ -3809,12 +3861,14 @@ window.squishy = {
       peeled: PEEL.peeled, peelTotal: PEEL.total,
       fallenShards: sh.fallen, totalShards: sh.total,
       burst: BURST.active,
+      burstProgress: BURST.active ? 1 : +BURST.progress.toFixed(3),
       burstDir: BURST.dir ? { ...BURST.dir } : null,
       burstScreenDir: BURST.screenDir ? { ...BURST.screenDir } : null,
       burstTotal: BURST.total,
       burstEvents: BURST.events.map(e => ({ ...e })),
       torn: TORN.active, tornCount: ST.torn,
       particleCount: pCount,
+      fruitRadiusPx: Math.round(fruitScreenBounds().r),
       guardCount, deform: deformMax(),
       substeps: curSubsteps,
       touches: out, centroid: toyCentroid(), shape: { extent: shapeExtent() }, zoom: camera.zoom, mode: this.mode,
@@ -3822,12 +3876,30 @@ window.squishy = {
   },
   setSoftness(val) { softOverride = true; return applySoftness(val); },
   getSoftness() { return Math.round(softnessVal); },
-  canBurst() {
+  setBurstProgress(p) { BURST.progress = Math.max(0, Math.min(1, +p || 0)); return BURST.progress; },
+  getBurstSpec() {
     const toy = TOYS[toyName];
-    if (!toy || !toy.isFruit || BURST.active) return false;
-    if (toy.burstMode === 'always') return true;
-    if (toy.burstMode === 'afterPeel') return PEEL.total > 0 && PEEL.peeled >= PEEL.total;
-    return false;
+    if (!toy || !toy.isFruit || BURST.active || toy.burstMode === 'never') {
+      return { canBurst: false, minForce: 1, holdMs: Infinity, allowPinch: false };
+    }
+    const peeledDone = PEEL.total > 0 && PEEL.peeled >= PEEL.total;
+    if (toy.burstMode === 'afterPeel' && !peeledDone) {
+      return { canBurst: false, minForce: 1, holdMs: Infinity, allowPinch: false };
+    }
+    const holdMs = (peeledDone && toy.burstHoldMsAfterPeel) ? toy.burstHoldMsAfterPeel : (toy.burstHoldMs ?? 300);
+    const minForce = toy.burstMinForce ?? 0.60;
+    const allowPinch = peeledDone ? true : !!toy.burstAllowPinch;
+    return {
+      canBurst: true,
+      minForce,
+      holdMs,
+      allowPinch,
+      pinchMinForce: toy.burstPinchMinForce ?? Math.max(minForce, 0.65),
+      pinchHoldMs: toy.burstPinchHoldMs ?? Math.max(holdMs, 320),
+    };
+  },
+  canBurst() {
+    return this.getBurstSpec().canBurst;
   },
   burst({ vx = 0, vy = 0, clientX, clientY } = {}) {
     if (!this.canBurst()) return false;
@@ -3872,10 +3944,21 @@ window.squishy = {
       }
       shellUpdate();
     } else if (toy.wax && toy.peelPlates) {
-      for (let pl = 0; pl < PEEL.total; pl++) PEEL.plateSt[pl] = 3;
-      for (let k = 0; k < WAX.n; k++) waxSt[k*4] = 1;
+      // 未剥完皮的橘子等直接用力攥爆时：剩余果皮大片四散崩飞下落，露出爆裂果肉
+      for (let pl = 0; pl < PEEL.total; pl++) {
+        if (PEEL.plateSt[pl] < 2) {
+          PEEL.plateSt[pl] = 2;
+          const o = pl * 3;
+          PEEL.fallVel[o] = PEEL.normal[o] * 2.2 + dVec.x * 1.1;
+          PEEL.fallVel[o+1] = 0.85 + Math.abs(PEEL.normal[o+1]) * 0.6;
+          PEEL.fallVel[o+2] = PEEL.normal[o+2] * 2.2 + dVec.z * 1.1;
+          PEEL.fallSpin[pl] = 6.5;
+        }
+      }
+      PEEL.peeled = PEEL.total;
       shellUpdate();
     }
+    BURST.progress = 1;
     spawnJuiceSplash({ x: c.x + dVec.x * 0.22, y: Math.max(0.18, c.y), z: c.z + dVec.z * 0.22 }, dVec, 60, toy.juice, 0.49, false);
     syncMesh();
     sfx.crack(8, true); sfx.slimePress();
@@ -3885,7 +3968,7 @@ window.squishy = {
     const toy = TOYS[toyName];
     if (!toy) return false;
     for (const id of [...touches.keys()]) onUp({ pointerId: id });
-    BURST.active = false; BURST.dir = null; BURST.screenDir = null; BURST.at = 0; BURST.mouseHold = 0;
+    BURST.active = false; BURST.dir = null; BURST.screenDir = null; BURST.at = 0; BURST.mouseHold = 0; BURST.progress = 0;
     TORN.active = false; TORN.at = 0; TORN.idleAt = 0;
     ST.base = 0; ST.val = 1; ST.key = '';
     JUICE.active = false;
