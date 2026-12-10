@@ -66,6 +66,8 @@ export function installTestApi(ctx) {
     },
     get done() { return !!ctx.replayDone(); },
     replayDone: () => !!ctx.replayDone(),
+    camera: () => ctx.cameraState?.() ?? null,
+    mapRawPoint: (rawX, rawY) => ctx.mapRawPoint?.(rawX, rawY) ?? null,
   };
   return api;
 }

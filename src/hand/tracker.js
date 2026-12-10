@@ -26,11 +26,26 @@ export function fixHand(hand, mirrored) {
 export async function createTracker({ mirrored = false, delegate = 'auto', numHands = 2, wasmDir = MP_DIR, modelUrl = MP_DIR + 'hand_landmarker.task' } = {}) {
   const { HandLandmarker, FilesetResolver } = await import(MP_DIR + 'vision_bundle.mjs');
   const fileset = await FilesetResolver.forVisionTasks(wasmDir.replace(/\/$/, ''));
-  const make = d => HandLandmarker.createFromOptions(fileset, {
-    baseOptions: { modelAssetPath: modelUrl, delegate: d },
-    runningMode: 'VIDEO', numHands,
-    minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
-  });
+  const filterTfliteInfo = (args, origErr) => {
+    if (typeof args[0] === 'string' && /^INFO:\s*Created TensorFlow Lite/i.test(args[0])) {
+      console.info(...args);
+      return true;
+    }
+    return false;
+  };
+  const make = async (d) => {
+    const origErr = console.error;
+    console.error = (...args) => { if (!filterTfliteInfo(args, origErr)) origErr.apply(console, args); };
+    try {
+      return await HandLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: modelUrl, delegate: d },
+        runningMode: 'VIDEO', numHands,
+        minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+      });
+    } finally {
+      console.error = origErr;
+    }
+  };
   let lm, used;
   if (delegate === 'cpu') { lm = await make('CPU'); used = 'CPU'; }
   else {
@@ -53,7 +68,14 @@ export async function createTracker({ mirrored = false, delegate = 'auto', numHa
       ctx.drawImage(image, 0, 0, cw, ch);
       let ts = Math.round(t); if (ts <= lastTs) ts = lastTs + 1; lastTs = ts;
       const t0 = performance.now();
-      const res = lm.detectForVideo(canvas, ts);
+      const origErr = console.error;
+      console.error = (...args) => { if (!filterTfliteInfo(args, origErr)) origErr.apply(console, args); };
+      let res;
+      try {
+        res = lm.detectForVideo(canvas, ts);
+      } finally {
+        console.error = origErr;
+      }
       const trackMs = performance.now() - t0;
       const hands = res.landmarks.map((l, i) => fixHand({
         landmarks: l, world: res.worldLandmarks[i],

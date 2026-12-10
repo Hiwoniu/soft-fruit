@@ -18,21 +18,51 @@ function makeVideoEl() {
   return v;
 }
 
+export const CAMERA_FACING_STORAGE_KEY = 'soft_fruit_camera_facing';
+
+export function resolveCameraFacing(params = new URLSearchParams(location.search)) {
+  if (params.has('facing')) {
+    return params.get('facing') === 'environment' ? 'environment' : 'user';
+  }
+  try {
+    const saved = localStorage.getItem(CAMERA_FACING_STORAGE_KEY);
+    if (saved === 'environment' || saved === 'user') return saved;
+  } catch {}
+  return 'user';
+}
+
+export function saveCameraFacing(facing) {
+  try {
+    localStorage.setItem(CAMERA_FACING_STORAGE_KEY, facing === 'environment' ? 'environment' : 'user');
+  } catch {}
+}
+
+export async function countVideoInputs() {
+  try {
+    const list = await navigator.mediaDevices?.enumerateDevices?.();
+    return Array.isArray(list) ? list.filter((d) => d.kind === 'videoinput').length : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export class CameraSource {
-  // facing: 'user'（前置，默认）| 'environment'
-  constructor({ facing = 'user', mirrored } = {}) {
-    this.kind = 'camera'; this.facing = facing;
+  // facing: 'user'（前置，默认）| 'environment'；exactFacing: 切换摄像头时设为 true 以严格请求目标镜头
+  constructor({ facing = 'user', mirrored, exactFacing = false } = {}) {
+    this.kind = 'camera'; this.facing = facing === 'environment' ? 'environment' : 'user';
+    this.exactFacing = !!exactFacing;
     // 前置、手机平放朝上俯视：画面相对用户左右反，需要翻转；后置不翻转
-    this.mirrored = mirrored ?? (facing === 'user');
+    this.mirrored = mirrored ?? (this.facing === 'user');
     this.element = makeVideoEl(); this._stop = false;
   }
   async start() {
     if (!window.isSecureContext && !['localhost', '127.0.0.1'].includes(location.hostname))
       throw new SourceError('insecure', '摄像头需要 https（或 localhost）访问');
     if (!navigator.mediaDevices?.getUserMedia) throw new SourceError('unsupported', '此浏览器不支持摄像头 API');
+    const facingMode = this.exactFacing ? { exact: this.facing } : this.facing;
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: this.facing, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+        video: { facingMode, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
     } catch (e) {
       if (e.name === 'NotAllowedError' || e.name === 'SecurityError') throw new SourceError('denied', '没有摄像头权限，请在浏览器设置里允许');
       if (e.name === 'NotFoundError' || e.name === 'OverconstrainedError') throw new SourceError('nodevice', '没有找到可用的摄像头');
@@ -40,6 +70,8 @@ export class CameraSource {
     }
     this.element.srcObject = this.stream;
     await this.element.play();
+    this.width = this.element.videoWidth || 640;
+    this.height = this.element.videoHeight || 480;
     return this;
   }
   run(onFrame) {
@@ -51,7 +83,13 @@ export class CameraSource {
     };
     tick();
   }
-  stop() { this._stop = true; this.stream?.getTracks().forEach(t => t.stop()); }
+  stop() {
+    this._stop = true;
+    this.stream?.getTracks().forEach(t => t.stop());
+    if (this.element) {
+      try { this.element.pause(); this.element.srcObject = null; } catch {}
+    }
+  }
 }
 
 export class VideoFileSource {
@@ -138,7 +176,7 @@ export function createSourceFromParams(params = new URLSearchParams(location.sea
     return new VideoFileSource({ src: params.get('src'), mirrored: mirrored ?? VIDEO_MIRRORED_DEFAULT, speed, loop: params.get('loop') === '1' });
   }
   if (input === 'landmarks') return new LandmarksSource({ src: params.get('src'), speed, loop: params.get('loop') === '1' });
-  return new CameraSource({ facing: params.get('facing') === 'environment' ? 'environment' : 'user' });
+  return new CameraSource({ facing: resolveCameraFacing(params) });
 }
 
 // 测试视频的 mirrored 缺省值（由 A1.4 校准得出：见 DECISIONS.md）

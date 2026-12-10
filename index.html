@@ -249,7 +249,8 @@ const coarse = matchMedia('(pointer: coarse)').matches;
 // [阶段5 正式模式] 无 ?classic=1 即进入俯视水果桌面模式（默认 grape）；?classic=1 保留原版 30 捏捏菜单
 const QS = new URLSearchParams(location.search);
 const HAND = !QS.has('classic');
-const AR = HAND && QS.get('facing') === 'environment';
+const IS_CAM_BOOT = HAND && (!QS.has('input') || QS.get('input') === 'camera') && (QS.has('input') || QS.get('test') !== '1');
+let AR = HAND && (QS.has('facing') ? QS.get('facing') === 'environment' : (IS_CAM_BOOT && (() => { try { return localStorage.getItem('soft_fruit_camera_facing') === 'environment'; } catch (e) { return false; } })()));
 if (HAND) document.body.classList.add('hand', ...(AR ? ['ar'] : []));
 let handDrag = false, handActive = false;            // 有手控制的触点正抓着肉：此时整团可以被拖走（黏土原本“坐在原地”）
 let feel = FEELS.bouncy, feelName = 'bouncy', toyName = 'cake', tool = 'poke';
@@ -3766,6 +3767,19 @@ let readyRes; const readyP = new Promise(r => readyRes = r);
 window.squishy = {
   ready: readyP,
   mode: AR ? 'ar' : 'topdown',
+  setMode(nextMode) {
+    const wantAr = nextMode === 'ar';
+    AR = wantAr;
+    this.mode = wantAr ? 'ar' : 'topdown';
+    if (HAND) document.body.classList.toggle('ar', wantAr);
+    plate.visible = !wantAr;
+    if (!wantAr) {
+      const av = document.getElementById('arVideo');
+      if (av) { try { av.pause(); av.srcObject = null; } catch (e) {} }
+    }
+    if (HAND && playing) handCam();
+    return this.mode;
+  },
   down(id, x, y, t = 'pinch') {
     if (touches.has(id)) this.up(id);
     const prev = tool; tool = TOOLS[t] ? t : 'pinch';

@@ -12,7 +12,13 @@ const FRUITS = [
   { key: 'orange', icon: '🍊', label: '橘子', defaultSoftness: 45 },
 ];
 
-export function createFruitUI({ squishy, params = new URLSearchParams(location.search), onRequestCamera = null, onBeforeSwitchFruit = null } = {}) {
+export function createFruitUI({
+  squishy,
+  params = new URLSearchParams(location.search),
+  onRequestCamera = null,
+  onBeforeSwitchFruit = null,
+  onSwitchCamera = null,
+} = {}) {
   if (params.has('classic')) return null;
 
   const isTest = params.get('test') === '1';
@@ -46,6 +52,14 @@ export function createFruitUI({ squishy, params = new URLSearchParams(location.s
       color: #4a3525; cursor: pointer; transition: transform .14s, background .18s;
     }
     #fruit-respawn:active { transform: scale(0.95); }
+    #fruit-cam-switch {
+      height: 38px; padding: 0 13px; border-radius: 999px; font-size: 13px; font-weight: 600;
+      color: #4a3525; cursor: pointer; display: none; align-items: center; gap: 5px;
+      transition: transform .14s, background .18s, opacity .18s; white-space: nowrap;
+    }
+    #fruit-cam-switch i { font-style: normal; font-size: 15px; line-height: 1; }
+    #fruit-cam-switch:active { transform: scale(0.95); }
+    #fruit-cam-switch:disabled { opacity: 0.55; cursor: wait; }
     #fruit-sound {
       width: 38px; height: 38px; border-radius: 50%; font-size: 17px;
       display: flex; align-items: center; justify-content: center; cursor: pointer;
@@ -120,6 +134,7 @@ export function createFruitUI({ squishy, params = new URLSearchParams(location.s
   root.innerHTML = `
     <div id="fruit-topbar">
       <button id="fruit-respawn" class="fh-glass" type="button" data-action="respawn">↻ 再来一个</button>
+      <button id="fruit-cam-switch" class="fh-glass" type="button" data-action="switch-camera" aria-label="切换摄像头" title="切换前置/后置摄像头"><i>🔄</i><span>切换摄像头</span></button>
       <button id="fruit-sound" class="fh-glass" type="button" aria-label="声音开关" title="声音">🔊</button>
     </div>
     <div id="fruit-camera-notice" role="status" aria-live="polite"></div>
@@ -145,6 +160,7 @@ export function createFruitUI({ squishy, params = new URLSearchParams(location.s
   document.body.appendChild(root);
 
   const respawnBtn = root.querySelector('#fruit-respawn');
+  const camSwitchBtn = root.querySelector('#fruit-cam-switch');
   const soundBtn = root.querySelector('#fruit-sound');
   const slider = root.querySelector('#fruit-softness');
   const sliderVal = root.querySelector('#fruit-softness-val');
@@ -199,6 +215,11 @@ export function createFruitUI({ squishy, params = new URLSearchParams(location.s
     syncFromSquishy();
   });
 
+  camSwitchBtn.addEventListener('click', () => {
+    if (camSwitchBtn.disabled) return;
+    onSwitchCamera?.();
+  });
+
   soundBtn.addEventListener('click', () => {
     const orig = document.getElementById('sound');
     if (orig) {
@@ -228,14 +249,47 @@ export function createFruitUI({ squishy, params = new URLSearchParams(location.s
     if (!seen) guideEl.classList.add('on');
   }
 
+  let toastTimer = null;
+  function clearToastTimer() {
+    if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+  }
+
+  function setCameraSwitchState({ visible = false, facing = 'user', busy = false } = {}) {
+    camSwitchBtn.style.display = visible ? 'inline-flex' : 'none';
+    camSwitchBtn.disabled = !!busy;
+    camSwitchBtn.dataset.facing = facing;
+    const tip = facing === 'environment'
+      ? '当前：后置 AR 模式（点击切换前置俯视）'
+      : '当前：前置俯视模式（点击切换后置 AR）';
+    camSwitchBtn.title = tip;
+    camSwitchBtn.setAttribute('aria-label', `切换摄像头（${tip}）`);
+  }
+
+  function showCameraToast(message, durationMs = 3500) {
+    clearToastTimer();
+    noticeEl.textContent = message;
+    noticeEl.classList.add('on');
+    if (durationMs > 0) {
+      toastTimer = setTimeout(() => {
+        if (!document.body.classList.contains('fruit-touch-fallback')) {
+          noticeEl.classList.remove('on');
+        }
+        toastTimer = null;
+      }, durationMs);
+    }
+  }
+
   function setCameraFallback(reason = '') {
+    clearToastTimer();
     dismissGuide();
+    setCameraSwitchState({ visible: false });
     noticeEl.textContent = reason || '摄像头未开启，已退回触摸/鼠标操作';
     noticeEl.classList.add('on');
     document.body.classList.add('fruit-touch-fallback');
   }
 
   function setCameraReady() {
+    clearToastTimer();
     noticeEl.classList.remove('on');
     document.body.classList.remove('fruit-touch-fallback');
   }
@@ -251,6 +305,8 @@ export function createFruitUI({ squishy, params = new URLSearchParams(location.s
     sync: syncFromSquishy,
     setCameraFallback,
     setCameraReady,
+    setCameraSwitchState,
+    showCameraToast,
     notifyHandDetected,
     dismissGuide,
   };
